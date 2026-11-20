@@ -1,44 +1,33 @@
+import type { Level } from "@/lib/types";
+
 export type ScoreEntry = {
   date: string;
   score: number;
-  difficulty: string;
-  experience: string;
+  level: Level;
 };
 
 export type RetryParams = {
   topic: string;
-  experience: string;
-  difficulty: string;
-  totalQuestions: string;
-  focusConcepts: string[];
-  sourceWeakAreas: string[];
+  level: Level;
+  totalQuestions: number;
+  focus: string[];
 };
 
-export function getScoresKey(topic: string): string {
-  return `ig_scores_${topic.toLowerCase().replace(/ /g, "_")}`;
-}
+const scoresKey = (topicId: string) => `ig_scores_${topicId.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
 
-export function saveSessionScore(topic: string, entry: ScoreEntry): void {
+export function saveSessionScore(topicId: string, entry: ScoreEntry): void {
   try {
-    const storageKey = getScoresKey(topic);
-    const storedEntries = localStorage.getItem(storageKey);
-    const parsedEntries = storedEntries ? JSON.parse(storedEntries) : [];
-    const existingEntries = Array.isArray(parsedEntries) ? parsedEntries : [];
-    const nextEntries = [...existingEntries, entry].slice(-10);
-
-    localStorage.setItem(storageKey, JSON.stringify(nextEntries));
+    const next = [...getSessionScores(topicId), entry].slice(-10);
+    localStorage.setItem(scoresKey(topicId), JSON.stringify(next));
   } catch {
-    // Ignore localStorage persistence failures.
+    // Score history is a convenience. Ignore storage failures.
   }
 }
 
-export function getSessionScores(topic: string): ScoreEntry[] {
+export function getSessionScores(topicId: string): ScoreEntry[] {
   try {
-    const storageKey = getScoresKey(topic);
-    const storedEntries = localStorage.getItem(storageKey);
-    const parsedEntries = storedEntries ? JSON.parse(storedEntries) : [];
-
-    return Array.isArray(parsedEntries) ? parsedEntries : [];
+    const parsed: unknown = JSON.parse(localStorage.getItem(scoresKey(topicId)) ?? "[]");
+    return Array.isArray(parsed) ? (parsed as ScoreEntry[]) : [];
   } catch {
     return [];
   }

@@ -5,7 +5,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "BackendGym",
-  description: "Practice backend interviews with AI-generated questions and feedback.",
+  description: "Practice technical interviews (DSA, JavaScript, Node.js, system design and more) with level-matched questions and detailed feedback.",
   icons: {
     icon: "/favicon.ico",
     shortcut: "/favicon.ico",

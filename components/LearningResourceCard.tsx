@@ -1,7 +1,7 @@
-import type { EvaluationResource } from "@/lib/types";
+
 
 type LearningResourceCardProps = {
-  resource: EvaluationResource;
+  resource: { title: string; url: string };
 };
 
 export function LearningResourceCard({ resource }: LearningResourceCardProps) {

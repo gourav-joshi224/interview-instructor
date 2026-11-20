@@ -12,7 +12,7 @@ import {
 
 type ScoreTrendChartProps = {
   data: Array<{
-    interviewId: string;
+    id: string;
     label: string;
     score: number;
   }>;
@@ -32,11 +32,12 @@ export function ScoreTrendChart({ data }: ScoreTrendChartProps) {
             style={{ fontSize: 12 }}
           />
           <YAxis
-            domain={[0, 10]}
+            domain={[0, 100]}
             stroke="var(--color-text-secondary)"
             tickLine={false}
             axisLine={false}
             allowDecimals={false}
+            ticks={[0, 25, 50, 75, 100]}
             style={{ fontSize: 12, fontVariantNumeric: "tabular-nums" }}
           />
           <Tooltip
