@@ -22,19 +22,22 @@ const FRIENDLY: Record<string, string> = {
   QUESTION_GENERATION_FAILED: "Could not prepare good questions right now. Please try again.",
   DAILY_LIMIT_REACHED: "You have reached today's session limit. Come back tomorrow.",
   SESSION_NOT_FOUND: "This session no longer exists.",
+  RESUME_RATE_LIMIT: "You have uploaded a lot of resumes. Please try again in an hour.",
   SESSION_OUTDATED: "This session was created by an older version of the app. Please start a new one.",
 };
 
 type RequestOptions = {
   method?: "GET" | "POST";
   body?: unknown;
+  /** Multipart upload. The browser sets the Content-Type with its boundary. */
+  formData?: FormData;
   /** Pass the auth context's getIdToken. Omit for public endpoints. */
   getIdToken?: () => Promise<string | null>;
   signal?: AbortSignal;
 };
 
 export async function apiFetch<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = options.formData ? {} : { "Content-Type": "application/json" };
   if (options.getIdToken) {
     const token = await options.getIdToken();
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -43,9 +46,9 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
   let response: Response;
   try {
     response = await fetch(buildBackendUrl(path), {
-      method: options.method ?? (options.body ? "POST" : "GET"),
+      method: options.method ?? (options.body || options.formData ? "POST" : "GET"),
       headers,
-      body: options.body ? JSON.stringify(options.body) : undefined,
+      body: options.formData ?? (options.body ? JSON.stringify(options.body) : undefined),
       signal: options.signal,
     });
   } catch (error) {

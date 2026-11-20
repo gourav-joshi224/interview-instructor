@@ -17,12 +17,28 @@ export type Curriculum = {
   limits: { minQuestions: number; maxQuestions: number };
 };
 
-export type StartSessionRequest = {
+export type SessionMode = "standard" | "resume";
+
+export type SkillStrength = "core" | "used" | "mentioned";
+
+/** A skill the user confirmed for a resume interview. */
+export type ResumeSkillSelection = {
+  topicId: string;
+  subtopicIds: string[];
+  strength: SkillStrength;
+};
+
+export type ResumeSkill = ResumeSkillSelection & {
   topic: string;
-  level: Level;
-  subtopics?: string[];
-  focus?: string[];
-  totalQuestions: number;
+  evidence: string;
+};
+
+export type ResumeProfile = {
+  roleSummary: string;
+  yearsExperience: number | null;
+  suggestedLevel: Level;
+  skills: ResumeSkill[];
+  unmapped: string[];
 };
 
 export type SessionPosition = {
@@ -35,6 +51,7 @@ export type SessionPosition = {
 
 export type StartSessionResponse = SessionPosition & {
   sessionId: string;
+  mode: SessionMode;
   topic: string;
   level: Level;
 };
@@ -56,6 +73,7 @@ export type PointVerdict = "covered" | "partial" | "missed";
 
 export type QuestionResult = {
   questionId: string;
+  topicId: string;
   score: number;
   concept: string;
   subtopic: string;
@@ -84,8 +102,10 @@ export type InterviewFinalReport = {
 
 export type FinishResponse = {
   sessionId: string;
+  mode: SessionMode;
   topic: string;
   topicId: string;
+  topicIds: string[];
   level: Level;
   totalQuestions: number;
   answers: SessionAnswer[];
@@ -96,6 +116,7 @@ export type FinishResponse = {
 
 export type SessionSummary = {
   sessionId: string;
+  mode: SessionMode;
   topic: string;
   topicId: string;
   level: Level;

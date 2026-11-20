@@ -54,23 +54,38 @@ export function InterviewReportCard({ report, onRetryWeakAreas }: InterviewRepor
   const scoreHistory = useMemo(() => getSessionScores(report.topicId), [report.topicId]);
   const readiness = READINESS[summary.readiness] ?? READINESS.developing;
 
+  const isResume = report.mode === "resume";
+
+  // A resume session mixes topics, so "retry" goes back to the weakest one instead of the whole mix.
+  const weakestTopicId = useMemo(() => {
+    if (!isResume) return null;
+    const totals = new Map<string, number[]>();
+    for (const result of questionResults) totals.set(result.topicId, [...(totals.get(result.topicId) ?? []), result.score]);
+    const averages = [...totals.entries()].map(([id, scores]) => [id, scores.reduce((sum, score) => sum + score, 0) / scores.length] as const);
+    return averages.sort((left, right) => left[1] - right[1])[0]?.[0] ?? null;
+  }, [isResume, questionResults]);
+
   const focus = useMemo(() => {
-    const fromQuestions = [...questionResults]
+    const scoped = weakestTopicId ? questionResults.filter((result) => result.topicId === weakestTopicId) : questionResults;
+    const fromQuestions = [...scoped]
       .sort((left, right) => left.score - right.score)
       .filter((result) => result.score < 70)
       .map((result) => result.concept);
-    return [...new Set([...summary.weakAreas, ...fromQuestions].map((item) => item.trim()).filter(Boolean))].slice(0, 3);
-  }, [questionResults, summary.weakAreas]);
+    // Weak areas are session-wide and cannot be tied to one topic, so they only guide single-topic retries.
+    const sessionWide = isResume ? [] : summary.weakAreas;
+    return [...new Set([...sessionWide, ...fromQuestions].map((item) => item.trim()).filter(Boolean))].slice(0, 3);
+  }, [questionResults, summary.weakAreas, weakestTopicId, isResume]);
 
+  const retryTopic = isResume ? weakestTopicId : report.topicId || report.topic;
   const retryParams: RetryParams = {
-    topic: report.topicId || report.topic,
+    topic: retryTopic ?? report.topicId,
     level: report.level,
     totalQuestions: Math.min(report.totalQuestions, 5),
     focus,
   };
 
   const nextLevel =
-    summary.overallScore >= 80 && report.level !== "advanced"
+    !isResume && summary.overallScore >= 80 && report.level !== "advanced"
       ? LEVEL_ORDER[LEVEL_ORDER.indexOf(report.level) + 1]
       : null;
 
@@ -228,7 +243,7 @@ export function InterviewReportCard({ report, onRetryWeakAreas }: InterviewRepor
           Open dashboard
         </Link>
         <div className="flex flex-wrap gap-3">
-          {onRetryWeakAreas && focus.length > 0 ? (
+          {onRetryWeakAreas && focus.length > 0 && retryTopic ? (
             <button type="button" className="secondary-btn" onClick={() => onRetryWeakAreas(retryParams)}>
               Retry weak areas ({focus.join(", ")})
             </button>

@@ -4,6 +4,7 @@ import type { SessionSummary } from "@/lib/types";
 
 const session = (id: string, topic: string, score: number | null, status: "completed" | "in_progress" = "completed"): SessionSummary => ({
   sessionId: id,
+  mode: "standard",
   topic,
   topicId: topic.toLowerCase(),
   level: "beginner",

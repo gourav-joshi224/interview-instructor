@@ -6,8 +6,10 @@ import type { FinishResponse } from "@/lib/types";
 
 const make = (overrides: Partial<FinishResponse["report"]> = {}, level: FinishResponse["level"] = "intermediate"): FinishResponse => ({
   sessionId: "s1",
+  mode: "standard",
   topic: "Caching",
   topicId: "caching",
+  topicIds: ["caching"],
   level,
   totalQuestions: 2,
   status: "completed",
@@ -18,6 +20,7 @@ const make = (overrides: Partial<FinishResponse["report"]> = {}, level: FinishRe
   questionResults: [
     {
       questionId: "q1",
+      topicId: "caching",
       score: 75,
       concept: "Cache-aside",
       subtopic: "Caching patterns",
@@ -34,6 +37,7 @@ const make = (overrides: Partial<FinishResponse["report"]> = {}, level: FinishRe
     },
     {
       questionId: "q2",
+      topicId: "caching",
       score: 0,
       concept: "Stampede",
       subtopic: "Stampede & hot keys",
@@ -109,5 +113,33 @@ describe("InterviewReportCard", () => {
     render(<InterviewReportCard report={make({ strengths: [], weakAreas: [], learningResources: [] })} />);
     expect(screen.getByText(/no clear strengths yet/i)).toBeTruthy();
     expect(screen.queryByText("Study material")).toBeNull();
+  });
+
+  it("retries the weakest topic of a resume interview, not the whole mix", async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    const base = make({ overallScore: 50, weakAreas: ["Something session wide"] });
+    const resume: FinishResponse = {
+      ...base,
+      mode: "resume",
+      topic: "Resume interview",
+      topicId: "resume",
+      topicIds: ["nodejs", "databases"],
+      questionResults: [
+        { ...base.questionResults[0], topicId: "nodejs", score: 90, concept: "Streams" },
+        { ...base.questionResults[1], topicId: "databases", score: 20, concept: "Composite indexes" },
+      ],
+    };
+    render(<InterviewReportCard report={resume} onRetryWeakAreas={onRetry} />);
+
+    await user.click(screen.getByRole("button", { name: /retry weak areas/i }));
+    expect(onRetry).toHaveBeenCalledWith({ topic: "databases", level: "intermediate", totalQuestions: 2, focus: ["Composite indexes"] });
+    expect(screen.getByText(/Resume interview/)).toBeTruthy();
+  });
+
+  it("never offers a next level for a resume interview", () => {
+    const base = make({ overallScore: 95, readiness: "strong" });
+    render(<InterviewReportCard report={{ ...base, mode: "resume", topicId: "resume" }} onRetryWeakAreas={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: /^try /i })).toBeNull();
   });
 });

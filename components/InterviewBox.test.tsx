@@ -25,7 +25,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 const api = vi.mocked(apiFetch);
 
 const SETUP = "topic=dsa&level=beginner&subtopics=hashing,heaps&focus=hash+tables&totalQuestions=2";
-const SIGNATURE = "dsa|beginner|hashing,heaps|hash tables|2";
+const SIGNATURE = "standard|dsa|beginner|hashing,heaps|hash tables|2|";
 
 const started = {
   sessionId: "s1",
@@ -250,5 +250,39 @@ describe("InterviewBox", () => {
     render(<InterviewBox />);
     expect(await screen.findByText(/start from the setup screen/i)).toBeTruthy();
     expect(api).not.toHaveBeenCalled();
+  });
+
+  it("starts a resume interview with the confirmed skills and no topic", async () => {
+    params = new URLSearchParams("mode=resume&level=advanced&totalQuestions=4&skill=nodejs%7Ccore%7Cstreams-buffers&skill=databases%7Cused%7C");
+    api.mockResolvedValueOnce({ ...started, mode: "resume", topic: "Resume interview", level: "advanced", totalQuestions: 4, questionId: "nodejs.streams-buffers::aaaa" });
+    render(<InterviewBox />);
+
+    expect(await screen.findByText("Resume interview", { exact: false })).toBeTruthy();
+    expect(lastCall("/session/start")?.[1]?.body).toEqual({
+      mode: "resume",
+      level: "advanced",
+      totalQuestions: 4,
+      skills: [
+        { topicId: "nodejs", strength: "core", subtopicIds: ["streams-buffers"] },
+        { topicId: "databases", strength: "used", subtopicIds: [] },
+      ],
+    });
+  });
+
+  it("asks for setup when a resume interview has no valid skills", async () => {
+    params = new URLSearchParams("mode=resume&level=beginner&totalQuestions=3&skill=nodejs%7Cexpert%7C");
+    render(<InterviewBox />);
+    expect(await screen.findByText(/at least one skill from your resume/i)).toBeTruthy();
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it("keeps a resume session separate from a standard one with the same level and count", async () => {
+    writeActiveSession("standard-session", "standard|dsa|beginner|||3|");
+    params = new URLSearchParams("mode=resume&level=beginner&totalQuestions=3&skill=apis%7Ccore%7C");
+    api.mockResolvedValueOnce({ ...started, mode: "resume", topic: "Resume interview", totalQuestions: 3 });
+    render(<InterviewBox />);
+    await screen.findByText(/hash map lookup/i);
+    expect(api.mock.calls.some(([url]) => String(url).startsWith("/session/standard-session"))).toBe(false);
+    expect(lastCall("/session/start")).toBeTruthy();
   });
 });

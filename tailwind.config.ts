@@ -8,6 +8,8 @@ const config: Config = {
   ],
   theme: {
     extend: {
+      // Steps used by existing classes (text-white/72 and similar) that Tailwind's default scale lacks.
+      opacity: { 8: "0.08", 12: "0.12", 14: "0.14", 58: "0.58", 72: "0.72", 76: "0.76", 78: "0.78" },
       colors: {
         primary: {
           dark: "var(--color-primary-dark)",

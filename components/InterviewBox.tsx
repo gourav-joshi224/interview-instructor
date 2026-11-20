@@ -17,6 +17,7 @@ import {
 } from "@/lib/active-session";
 import { useAuth } from "@/lib/auth-context";
 import { saveSessionScore } from "@/lib/local-history";
+import { decodeSkills, encodeSkill } from "@/lib/resume-skills";
 import type {
   FinishResponse,
   Level,
@@ -70,7 +71,10 @@ export function InterviewBox() {
   const searchParams = useSearchParams();
   const { user, loading: authLoading, getIdToken, signIn } = useAuth();
 
+  const mode: "standard" | "resume" = searchParams.get("mode") === "resume" ? "resume" : "standard";
   const topic = searchParams.get("topic") ?? "";
+  const skillParams = searchParams.getAll("skill");
+  const skills = useMemo(() => (mode === "resume" ? decodeSkills(skillParams) : []), [mode, skillParams.join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
   const levelParam = searchParams.get("level") ?? "";
   const level: Level | null =
     levelParam === "beginner" || levelParam === "intermediate" || levelParam === "advanced" ? levelParam : null;
@@ -80,8 +84,8 @@ export function InterviewBox() {
   );
   const focus = useMemo(() => searchParams.getAll("focus").filter(Boolean), [searchParams]);
   const requestedTotal = Math.min(10, Math.max(1, Number.parseInt(searchParams.get("totalQuestions") ?? "5", 10) || 5));
-  const signature = `${topic}|${level}|${subtopics.join(",")}|${focus.join(",")}|${requestedTotal}`;
-  const missingSetup = !topic || !level;
+  const signature = `${mode}|${topic}|${level}|${subtopics.join(",")}|${focus.join(",")}|${requestedTotal}|${skills.map(encodeSkill).join(";")}`;
+  const missingSetup = !level || (mode === "resume" ? skills.length === 0 : !topic);
 
   const [phase, setPhase] = useState<Phase>("starting");
   const [current, setCurrent] = useState<Current | null>(null);
@@ -120,7 +124,7 @@ export function InterviewBox() {
           getIdToken,
         });
         saveLatestReport(report);
-        saveSessionScore(report.topicId || topic, {
+        saveSessionScore(report.topicId || topic || "resume", {
           date: new Date().toISOString().slice(0, 10),
           score: report.report.overallScore,
           level: report.level,
@@ -170,13 +174,16 @@ export function InterviewBox() {
         }
 
         const started = await apiFetch<StartSessionResponse>("/session/start", {
-          body: {
-            topic,
-            level,
-            totalQuestions: requestedTotal,
-            ...(subtopics.length > 0 ? { subtopics } : {}),
-            ...(focus.length > 0 ? { focus } : {}),
-          },
+          body:
+            mode === "resume"
+              ? { mode: "resume", level, totalQuestions: requestedTotal, skills }
+              : {
+                  topic,
+                  level,
+                  totalQuestions: requestedTotal,
+                  ...(subtopics.length > 0 ? { subtopics } : {}),
+                  ...(focus.length > 0 ? { focus } : {}),
+                },
           getIdToken,
         });
         writeActiveSession(started.sessionId, signature);
@@ -187,7 +194,7 @@ export function InterviewBox() {
       }
     };
     void run();
-  }, [authLoading, user, missingSetup, level, signature, attempt, topic, requestedTotal, subtopics, focus, getIdToken, begin, finish]);
+  }, [authLoading, user, missingSetup, level, signature, attempt, mode, topic, skills, requestedTotal, subtopics, focus, getIdToken, begin, finish]);
 
   const submit = useCallback(
     async (text: string) => {
@@ -236,7 +243,7 @@ export function InterviewBox() {
       <div className="editor-panel mx-auto max-w-3xl space-y-4 p-8 text-center">
         <p className="section-kicker">Missing setup</p>
         <h1 className="text-type-h2 text-[var(--color-text-primary)]">Start from the setup screen first.</h1>
-        <p className="text-sm leading-7 text-[var(--color-text-secondary)]">A topic and a level are required to start an interview.</p>
+        <p className="text-sm leading-7 text-[var(--color-text-secondary)]">{mode === "resume" ? "A level and at least one skill from your resume are required." : "A topic and a level are required to start an interview."}</p>
         <Link href="/" className="primary-btn">Back to setup</Link>
       </div>
     );
