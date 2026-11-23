@@ -2,6 +2,7 @@
 
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
+import { ContinueBanner } from "@/components/ContinueBanner";
 import { FullWidthSection } from "@/components/FullWidthSection";
 import { HeroFullScreen } from "@/components/HeroFullScreen";
 import { InterviewSetup } from "@/components/InterviewSetup";
@@ -67,6 +68,7 @@ function HomePageLayout({ retryParams }: HomePageLayoutProps) {
             </p>
           </div>
         </div>
+        <ContinueBanner />
         <div className="mx-auto flex w-full max-w-5xl justify-center">
           <div role="tablist" aria-label="Interview type" className="inline-flex rounded-full bg-[var(--color-surface-light)] p-1.5">
             {(

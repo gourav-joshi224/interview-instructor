@@ -4,7 +4,8 @@ import { motion } from "framer-motion";
 import { ArrowRight, CheckCircle2, Home, PenLine, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RichText } from "@/components/RichText";
 import { LoadingScreen } from "@/components/LoadingScreen";
 import { ApiError, apiFetch } from "@/lib/api";
 import {
@@ -22,6 +23,7 @@ import type {
   FinishResponse,
   Level,
   ProgressResponse,
+  QuestionType,
   SessionState,
   StartSessionResponse,
 } from "@/lib/types";
@@ -37,40 +39,28 @@ type Current = {
   questionId: string;
   questionNumber: number;
   totalQuestions: number;
+  subtopic?: string;
+  type?: QuestionType;
+};
+
+const TYPE_LABEL: Record<QuestionType, string> = {
+  concept: "Concept",
+  scenario: "Scenario",
+  debugging: "Debugging",
+  design: "Design",
+  tradeoff: "Trade-offs",
+  coding: "Coding",
 };
 
 type Phase = "starting" | "answering" | "saving" | "finishing" | "ready-to-finish" | "error";
-
-/** Renders question text, turning fenced code blocks into readable code. */
-function QuestionText({ text }: { text: string }) {
-  const parts = text.split(/```(?:[a-zA-Z0-9+#-]*)\n?([\s\S]*?)```/g);
-  return (
-    <div className="space-y-3">
-      {parts.map((part, index) =>
-        index % 2 === 1 ? (
-          <pre
-            key={index}
-            className="overflow-x-auto rounded-xl bg-[var(--color-primary-dark)] p-4 text-sm leading-6 text-white"
-          >
-            <code>{part.replace(/\n$/, "")}</code>
-          </pre>
-        ) : part.trim() ? (
-          <p key={index} className="whitespace-pre-wrap text-lg font-semibold leading-8 text-[var(--color-text-primary)]">
-            {part.trim()}
-          </p>
-        ) : (
-          <Fragment key={index} />
-        ),
-      )}
-    </div>
-  );
-}
 
 export function InterviewBox() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user, loading: authLoading, getIdToken, signIn } = useAuth();
 
+  // ?session=ID opens an existing session: continues it, or shows the saved report when it is finished.
+  const sessionParam = (searchParams.get("session") ?? "").trim();
   const mode: "standard" | "resume" = searchParams.get("mode") === "resume" ? "resume" : "standard";
   const topic = searchParams.get("topic") ?? "";
   const skillParams = searchParams.getAll("skill");
@@ -84,12 +74,13 @@ export function InterviewBox() {
   );
   const focus = useMemo(() => searchParams.getAll("focus").filter(Boolean), [searchParams]);
   const requestedTotal = Math.min(10, Math.max(1, Number.parseInt(searchParams.get("totalQuestions") ?? "5", 10) || 5));
-  const signature = `${mode}|${topic}|${level}|${subtopics.join(",")}|${focus.join(",")}|${requestedTotal}|${skills.map(encodeSkill).join(";")}`;
-  const missingSetup = !level || (mode === "resume" ? skills.length === 0 : !topic);
+  const signature = `${sessionParam ? `session:${sessionParam}` : mode}|${topic}|${level}|${subtopics.join(",")}|${focus.join(",")}|${requestedTotal}|${skills.map(encodeSkill).join(";")}`;
+  const missingSetup = sessionParam ? false : !level || (mode === "resume" ? skills.length === 0 : !topic);
 
   const [phase, setPhase] = useState<Phase>("starting");
   const [current, setCurrent] = useState<Current | null>(null);
   const [topicLabel, setTopicLabel] = useState("");
+  const [levelLabel, setLevelLabel] = useState<Level | null>(null);
   const [answer, setAnswer] = useState("");
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -99,14 +90,27 @@ export function InterviewBox() {
   const wordCount = useMemo(() => (answer.trim() ? answer.trim().split(/\s+/).length : 0), [answer]);
 
   const begin = useCallback(
-    (state: { sessionId: string; questionNumber: number; totalQuestions: number; question: string; questionId: string; topic: string }) => {
+    (state: {
+      sessionId: string;
+      questionNumber: number;
+      totalQuestions: number;
+      question: string;
+      questionId: string;
+      topic: string;
+      level: Level;
+      subtopic?: string;
+      type?: QuestionType;
+    }) => {
       setTopicLabel(state.topic);
+      setLevelLabel(state.level);
       setCurrent({
         sessionId: state.sessionId,
         question: state.question,
         questionId: state.questionId,
         questionNumber: state.questionNumber,
         totalQuestions: state.totalQuestions,
+        subtopic: state.subtopic,
+        type: state.type,
       });
       setAnswer(readDraft(state.sessionId, state.questionId));
       setPhase("answering");
@@ -142,7 +146,7 @@ export function InterviewBox() {
 
   // Start a new session, or resume the one this tab already has for the same setup.
   useEffect(() => {
-    if (authLoading || !user || missingSetup || !level) return;
+    if (authLoading || !user || missingSetup || (!level && !sessionParam)) return;
     const runKey = `${signature}#${attempt}`;
     if (startedFor.current === runKey) return;
     startedFor.current = runKey;
@@ -151,14 +155,22 @@ export function InterviewBox() {
       setPhase("starting");
       setError("");
       try {
-        const existingId = readActiveSession(signature);
+        const existingId = sessionParam || readActiveSession(signature);
         if (existingId) {
           try {
             const state = await apiFetch<SessionState>(`/session/${existingId}`, { getIdToken });
-            if (state.status === "in_progress") {
+            if (state.status === "completed") {
+              if (sessionParam) {
+                // Reopening a finished session: finish returns the stored report without grading again.
+                setPhase("finishing");
+                await finish(state.sessionId);
+                return;
+              }
+            } else {
               if (state.done || !state.question || !state.questionId) {
                 // Every answer was saved but grading never finished.
                 setTopicLabel(state.topic);
+                setLevelLabel(state.level);
                 setCurrent({ sessionId: state.sessionId, question: "", questionId: "", questionNumber: state.totalQuestions, totalQuestions: state.totalQuestions });
                 await finish(state.sessionId);
                 return;
@@ -172,6 +184,8 @@ export function InterviewBox() {
           }
           clearActiveSession();
         }
+
+        if (sessionParam) throw new Error("That session could not be opened. It may have been created by an older version of the app.");
 
         const started = await apiFetch<StartSessionResponse>("/session/start", {
           body:
@@ -194,7 +208,7 @@ export function InterviewBox() {
       }
     };
     void run();
-  }, [authLoading, user, missingSetup, level, signature, attempt, mode, topic, skills, requestedTotal, subtopics, focus, getIdToken, begin, finish]);
+  }, [authLoading, user, missingSetup, level, signature, attempt, mode, topic, skills, requestedTotal, subtopics, focus, sessionParam, getIdToken, begin, finish]);
 
   const submit = useCallback(
     async (text: string) => {
@@ -222,6 +236,8 @@ export function InterviewBox() {
           questionId: next.questionId,
           questionNumber: next.questionNumber,
           totalQuestions: next.totalQuestions,
+          subtopic: next.subtopic,
+          type: next.type,
         });
         setAnswer(readDraft(current.sessionId, next.questionId));
         setPhase("answering");
@@ -302,25 +318,30 @@ export function InterviewBox() {
   const isLast = current.questionNumber >= current.totalQuestions;
   const saving = phase === "saving";
   const progressPercent = ((current.questionNumber - 1) / current.totalQuestions) * 100;
+  const shownLevel = levelLabel ?? level;
 
   return (
-    <div className="flex w-full flex-col gap-5">
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
       <motion.section initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="surface-card overflow-hidden rounded-[2rem]">
         <div className="bg-gradient-balance-card px-6 py-5 text-[var(--color-text-on-dark)] sm:px-8">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
               <span>{topicLabel || topic}</span>
-              <span className="text-white/50">/</span>
-              <span>{LEVEL_LABEL[level as Level]}</span>
+              {shownLevel ? (
+                <>
+                  <span className="text-white/50">/</span>
+                  <span>{LEVEL_LABEL[shownLevel]}</span>
+                </>
+              ) : null}
               {focus.length > 0 ? <span className="rounded-full bg-white/15 px-3 py-0.5 text-xs">Weak-area retry</span> : null}
             </div>
             <div className="flex items-center gap-3">
               <p className="numeric-tabular text-sm font-semibold">
                 Question {current.questionNumber} of {current.totalQuestions}
               </p>
-              <Link href="/" aria-label="Leave the interview. Your progress is saved." className="inline-flex h-10 items-center gap-2 rounded-full bg-white/15 px-4 text-sm font-semibold text-white transition hover:bg-white/25">
+              <Link href="/dashboard" aria-label="Save and exit. Your progress is saved." className="inline-flex h-10 items-center gap-2 rounded-full bg-white/15 px-4 text-sm font-semibold text-white transition hover:bg-white/25">
                 <Home className="h-4 w-4" strokeWidth={1.8} />
-                Exit
+                Save and exit
               </Link>
             </div>
           </div>
@@ -330,84 +351,95 @@ export function InterviewBox() {
         </div>
       </motion.section>
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(320px,0.4fr)_minmax(0,0.6fr)]">
-        <motion.section initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.05 }} className="editor-panel space-y-4 p-6 sm:p-7 xl:sticky xl:top-24 xl:self-start">
-          <p className="section-kicker">Question {current.questionNumber}</p>
-          <div className="rounded-[1.5rem] bg-[linear-gradient(180deg,rgba(20,69,22,0.06)_0%,rgba(176,236,112,0.1)_100%)] p-5">
-            <QuestionText text={current.question} />
-          </div>
-          <p className="text-sm leading-6 text-[var(--color-text-secondary)]">
-            Explain your reasoning in your own words. Mention trade-offs and edge cases where they apply.
+      <motion.section
+        key={current.questionId}
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ delay: 0.05 }}
+        aria-labelledby="question-heading"
+        className="editor-panel relative overflow-hidden px-6 py-7 sm:px-10 sm:py-9"
+      >
+        <span aria-hidden="true" className="absolute inset-y-0 left-0 w-1.5 bg-[linear-gradient(180deg,var(--color-primary)_0%,var(--color-accent)_100%)]" />
+        <div className="flex flex-wrap items-center gap-2">
+          <p id="question-heading" className="section-kicker">Question {current.questionNumber}</p>
+          {current.subtopic ? <span className="rounded-full bg-[rgba(20,69,22,0.08)] px-3 py-1 text-xs font-semibold text-[var(--color-primary-dark)]">{current.subtopic}</span> : null}
+          {current.type ? <span className="rounded-full bg-[rgba(176,236,112,0.3)] px-3 py-1 text-xs font-semibold text-[var(--color-primary-dark)]">{TYPE_LABEL[current.type]}</span> : null}
+        </div>
+        <div className="mt-5 max-w-[68ch] text-[1.2rem] leading-[2.05rem] tracking-[0.005em] text-[var(--color-text-primary)] sm:text-[1.3rem] sm:leading-[2.2rem]">
+          <RichText text={current.question} variant="question" />
+        </div>
+        <p className="mt-6 text-sm leading-6 text-[var(--color-text-secondary)]">
+          Explain your reasoning in your own words. Mention trade-offs and edge cases where they apply.
+        </p>
+      </motion.section>
+
+      <motion.section initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} className="editor-panel space-y-4 p-6 sm:p-8">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label htmlFor="answer-box" className="flex items-center gap-2 text-sm font-semibold text-[var(--color-primary-dark)]">
+            <PenLine className="h-4 w-4" strokeWidth={2} />
+            Your answer
+          </label>
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-text-secondary)]">
+            {wordCount} words · draft saved
           </p>
-        </motion.section>
+        </div>
 
-        <motion.section initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} className="editor-panel space-y-4 p-6 sm:p-7">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[var(--color-primary-dark)]">
-              <PenLine className="h-4 w-4" strokeWidth={2} />
-              Your answer
-            </div>
-            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-text-secondary)]">
-              {wordCount} words · draft saved
-            </p>
-          </div>
+        <textarea
+          id="answer-box"
+          value={answer}
+          onChange={(event) => onAnswerChange(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+              event.preventDefault();
+              void submit(answer);
+            }
+          }}
+          disabled={saving}
+          placeholder="Write your answer here. Press Ctrl+Enter (or Cmd+Enter) to submit."
+          // .interactive-field sets a 52px min-height that outranks utility classes, hence the important modifier.
+          className="interactive-field !min-h-[280px] resize-y px-5 py-4 text-base leading-8"
+        />
 
-          <textarea
-            value={answer}
-            onChange={(event) => onAnswerChange(event.target.value)}
-            onKeyDown={(event) => {
-              if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                event.preventDefault();
-                void submit(answer);
-              }
-            }}
+        {error ? (
+          <p className="text-sm font-medium text-[var(--color-danger)]" role="alert">
+            {error}
+          </p>
+        ) : null}
+
+        <div className="flex flex-col gap-3 border-t border-[rgba(65,105,67,0.12)] pt-5 sm:flex-row sm:items-center sm:justify-between">
+          <button
+            type="button"
             disabled={saving}
-            aria-label="Your answer"
-            placeholder="Write your answer here. Press Ctrl+Enter (or Cmd+Enter) to submit."
-            className="interactive-field min-h-[360px] resize-y px-4 py-3 text-base leading-7"
-          />
-
-          {error ? (
-            <p className="text-sm font-medium text-[var(--color-danger)]" role="alert">
-              {error}
-            </p>
-          ) : null}
-
-          <div className="flex flex-col gap-3 border-t border-[rgba(65,105,67,0.12)] pt-5 sm:flex-row sm:items-center sm:justify-between">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void submit(SKIP_TEXT)}
-              className="text-sm font-medium text-[var(--color-primary)] transition hover:text-[var(--color-primary-dark)] disabled:opacity-40"
-            >
-              I don’t know this one
-            </button>
-            <button
-              type="button"
-              onClick={() => void submit(answer)}
-              disabled={saving || !answer.trim()}
-              className="primary-btn disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {saving ? (
-                <>
-                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
-                  Saving...
-                </>
-              ) : isLast ? (
-                <>
-                  Finish interview
-                  <CheckCircle2 className="h-4 w-4" strokeWidth={1.8} />
-                </>
-              ) : (
-                <>
-                  Next question
-                  <ArrowRight className="h-4 w-4" strokeWidth={1.8} />
-                </>
-              )}
-            </button>
-          </div>
-        </motion.section>
-      </div>
+            onClick={() => void submit(SKIP_TEXT)}
+            className="text-sm font-medium text-[var(--color-primary)] transition hover:text-[var(--color-primary-dark)] disabled:opacity-40"
+          >
+            I don’t know this one
+          </button>
+          <button
+            type="button"
+            onClick={() => void submit(answer)}
+            disabled={saving || !answer.trim()}
+            className="primary-btn disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {saving ? (
+              <>
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
+                Saving...
+              </>
+            ) : isLast ? (
+              <>
+                Finish interview
+                <CheckCircle2 className="h-4 w-4" strokeWidth={1.8} />
+              </>
+            ) : (
+              <>
+                Next question
+                <ArrowRight className="h-4 w-4" strokeWidth={1.8} />
+              </>
+            )}
+          </button>
+        </div>
+      </motion.section>
     </div>
   );
 }

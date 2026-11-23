@@ -125,16 +125,31 @@ export function DashboardClient({ sessions, userName = "" }: DashboardClientProp
                     {session.topic} · {LEVEL_LABEL[session.level]}
                   </p>
                   <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-                    {session.totalQuestions} questions · {formatDate(session.createdAt)}
+                    {session.status === "completed" || !session.resumable
+                      ? `${session.totalQuestions} questions`
+                      : `${session.answeredCount} of ${session.totalQuestions} answered`}{" "}
+                    · {formatDate(session.createdAt)}
                   </p>
                 </div>
-                <span
-                  className={`numeric-tabular rounded-full px-3 py-1 text-sm font-semibold ${
-                    session.overallScore === null ? "bg-[rgba(65,105,67,0.1)] text-[var(--color-text-secondary)]" : "bg-[rgba(176,236,112,0.18)] text-[var(--color-primary-dark)]"
-                  }`}
-                >
-                  {session.overallScore === null ? "Unfinished" : `${session.overallScore}/100`}
-                </span>
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`numeric-tabular rounded-full px-3 py-1 text-sm font-semibold ${
+                      session.overallScore === null ? "bg-[rgba(65,105,67,0.1)] text-[var(--color-text-secondary)]" : "bg-[rgba(176,236,112,0.18)] text-[var(--color-primary-dark)]"
+                    }`}
+                  >
+                    {session.overallScore === null ? "Unfinished" : `${session.overallScore}/100`}
+                  </span>
+                  {session.resumable ? (
+                    <Link href={`/interview?session=${encodeURIComponent(session.sessionId)}`} className="primary-btn !min-h-10 !px-4 text-sm">
+                      Continue
+                      <ArrowRight className="h-4 w-4" strokeWidth={1.8} />
+                    </Link>
+                  ) : session.status === "completed" ? (
+                    <Link href={`/interview?session=${encodeURIComponent(session.sessionId)}`} className="secondary-btn !min-h-10 !px-4 text-sm">
+                      View report
+                    </Link>
+                  ) : null}
+                </div>
               </li>
             ))}
           </ul>

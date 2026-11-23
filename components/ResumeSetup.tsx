@@ -2,7 +2,7 @@
 
 import { ArrowRight, Check, FileUp, ShieldCheck, TriangleAlert, UploadCloud } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useRef, useState, type DragEvent } from "react";
 import { clearActiveSession } from "@/lib/active-session";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -33,6 +33,7 @@ export function ResumeSetup() {
   const [total, setTotal] = useState(5);
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(false);
+  const [dragging, setDragging] = useState(false);
 
   const analyze = async (file: File) => {
     setError("");
@@ -69,6 +70,18 @@ export function ResumeSetup() {
       setError(requestError instanceof Error ? requestError.message : "Could not read that resume.");
       setPhase("pick");
     }
+  };
+
+  const onDrop = (event: DragEvent<HTMLLabelElement>) => {
+    event.preventDefault();
+    setDragging(false);
+    const files = event.dataTransfer.files;
+    if (files.length > 1) {
+      setError("Drop one PDF at a time.");
+      return;
+    }
+    const file = files[0];
+    if (file) void analyze(file);
   };
 
   const reset = () => {
@@ -142,12 +155,31 @@ export function ResumeSetup() {
       {phase === "pick" ? (
         <label
           htmlFor="resume-file"
-          className="flex cursor-pointer flex-col items-center gap-3 rounded-[1.35rem] border border-dashed border-[rgba(65,105,67,0.3)] bg-[rgba(215,226,214,0.42)] px-6 py-10 text-center transition hover:bg-[rgba(215,226,214,0.7)] focus-within:ring-2 focus-within:ring-[var(--color-accent)]"
+          onDragEnter={(event) => {
+            event.preventDefault();
+            setDragging(true);
+          }}
+          onDragOver={(event) => {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+            setDragging(true);
+          }}
+          onDragLeave={(event) => {
+            // Leaving to a child element is not leaving the zone.
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+          }}
+          onDrop={onDrop}
+          data-dragging={dragging}
+          className={`flex cursor-pointer flex-col items-center gap-3 rounded-[1.35rem] border-2 border-dashed px-6 py-10 text-center transition focus-within:ring-2 focus-within:ring-[var(--color-accent)] ${
+            dragging
+              ? "border-[var(--color-primary)] bg-[rgba(176,236,112,0.3)] shadow-[0_0_0_4px_rgba(176,236,112,0.25)]"
+              : "border-[rgba(65,105,67,0.3)] bg-[rgba(215,226,214,0.42)] hover:bg-[rgba(215,226,214,0.7)]"
+          }`}
         >
           <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[rgba(176,236,112,0.3)] text-[var(--color-primary-dark)]">
             <UploadCloud className="h-5 w-5" strokeWidth={2.2} />
           </span>
-          <span className="text-sm font-semibold text-[var(--color-text-primary)]">Choose a PDF resume</span>
+          <span className="text-sm font-semibold text-[var(--color-text-primary)]">{dragging ? "Drop your PDF here" : "Drag and drop your PDF here, or click to choose"}</span>
           <span className="text-sm text-[var(--color-text-secondary)]">PDF only, up to 2 MB</span>
         </label>
       ) : null}

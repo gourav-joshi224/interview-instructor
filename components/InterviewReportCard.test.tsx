@@ -21,6 +21,7 @@ const make = (overrides: Partial<FinishResponse["report"]> = {}, level: FinishRe
     {
       questionId: "q1",
       topicId: "caching",
+      subtopicId: "cache-patterns",
       score: 75,
       concept: "Cache-aside",
       subtopic: "Caching patterns",
@@ -38,6 +39,7 @@ const make = (overrides: Partial<FinishResponse["report"]> = {}, level: FinishRe
     {
       questionId: "q2",
       topicId: "caching",
+      subtopicId: "stampede-hot-keys",
       score: 0,
       concept: "Stampede",
       subtopic: "Stampede & hot keys",
@@ -141,5 +143,25 @@ describe("InterviewReportCard", () => {
     const base = make({ overallScore: 95, readiness: "strong" });
     render(<InterviewReportCard report={{ ...base, mode: "resume", topicId: "resume" }} onRetryWeakAreas={vi.fn()} />);
     expect(screen.queryByRole("button", { name: /^try /i })).toBeNull();
+  });
+
+  it("says which weak area each study link is for", () => {
+    const base = make({ learningResources: [{ title: "Node.js: backpressuring in streams", url: "https://nodejs.org/en/learn/modules/backpressuring-in-streams", reason: "Streams & buffers" }] });
+    render(<InterviewReportCard report={base} />);
+    expect(screen.getByText("For: Streams & buffers")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /backpressuring in streams/i }).getAttribute("href")).toContain("nodejs.org");
+  });
+
+  it("formats code and terms in feedback and in the full question instead of showing raw markers", async () => {
+    const user = userEvent.setup();
+    const base = make();
+    base.answers[0].question = "A **counter** declares `let count = 0`. What happens to `count`?";
+    base.questionResults[0].feedback.explanationForUser = "You missed that `count` lives in the **closure**.";
+    const { container } = render(<InterviewReportCard report={base} />);
+    await user.click(container.querySelector("summary") as HTMLElement);
+
+    expect(container.querySelectorAll("code.rt-code").length).toBeGreaterThanOrEqual(3);
+    expect(container.querySelectorAll("strong.rt-term").length).toBeGreaterThanOrEqual(2);
+    expect(container.textContent).not.toMatch(/`|\*\*/);
   });
 });

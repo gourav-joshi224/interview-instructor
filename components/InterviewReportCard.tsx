@@ -5,8 +5,10 @@ import { ArrowRight, CheckCircle2, CircleDashed, CircleX } from "lucide-react";
 import Link from "next/link";
 import { useMemo } from "react";
 import { LearningResourceCard } from "@/components/LearningResourceCard";
+import { RichText } from "@/components/RichText";
 import { Logo } from "@/components/Logo";
 import { getSessionScores, type RetryParams } from "@/lib/local-history";
+import { stripRichText } from "@/lib/rich-text";
 import type { FinishResponse, Level, PointVerdict, Readiness } from "@/lib/types";
 
 type InterviewReportCardProps = {
@@ -174,7 +176,7 @@ export function InterviewReportCard({ report, onRetryWeakAreas }: InterviewRepor
                       {index + 1}. {result.subtopic}
                     </p>
                     <p className="mt-1 line-clamp-2 text-sm font-medium leading-6 text-[var(--color-text-primary)]">
-                      {answered?.question.replace(/```[\s\S]*?```/g, "[code]")}
+                      {stripRichText(answered?.question ?? "")}
                     </p>
                   </div>
                   <span className="numeric-tabular shrink-0 rounded-full bg-[rgba(176,236,112,0.18)] px-3 py-1 text-sm font-semibold text-[var(--color-primary-dark)]">
@@ -182,6 +184,9 @@ export function InterviewReportCard({ report, onRetryWeakAreas }: InterviewRepor
                   </span>
                 </summary>
                 <div className="space-y-4 border-t border-[rgba(65,105,67,0.12)] px-4 py-4">
+                  <div className="rounded-xl bg-white/60 p-4 text-[15px] leading-7 text-[var(--color-text-primary)]">
+                    <RichText text={answered?.question ?? ""} variant="question" />
+                  </div>
                   <div>
                     <p className="section-kicker">Key points</p>
                     <ul className="mt-2 space-y-2">
@@ -191,19 +196,19 @@ export function InterviewReportCard({ report, onRetryWeakAreas }: InterviewRepor
                         return (
                           <li key={point.point} className="flex items-start gap-2 text-sm leading-6 text-[var(--color-text-primary)]">
                             <Icon className={`mt-1 h-4 w-4 shrink-0 ${style.color}`} strokeWidth={2.2} aria-label={style.label} />
-                            <span>{point.point}</span>
+                            <span><RichText text={point.point} /></span>
                           </li>
                         );
                       })}
                     </ul>
                   </div>
-                  <p className="text-sm leading-7 text-[var(--color-text-primary)]">{result.feedback.explanationForUser}</p>
+                  <p className="text-sm leading-7 text-[var(--color-text-primary)]"><RichText text={result.feedback.explanationForUser} /></p>
                   {result.misconceptions.length > 0 ? (
                     <div>
                       <p className="section-kicker">Things to correct</p>
                       <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-6 text-[var(--color-text-primary)]">
                         {result.misconceptions.map((item) => (
-                          <li key={item}>{item}</li>
+                          <li key={item}><RichText text={item} /></li>
                         ))}
                       </ul>
                     </div>
@@ -217,7 +222,7 @@ export function InterviewReportCard({ report, onRetryWeakAreas }: InterviewRepor
                   {result.idealAnswer ? (
                     <div>
                       <p className="section-kicker">Model answer</p>
-                      <p className="mt-2 whitespace-pre-wrap rounded-xl bg-[rgba(176,236,112,0.14)] p-3 text-sm leading-6 text-[var(--color-text-primary)]">{result.idealAnswer}</p>
+                      <div className="mt-2 whitespace-pre-wrap rounded-xl bg-[rgba(176,236,112,0.14)] p-3 text-sm leading-7 text-[var(--color-text-primary)]"><RichText text={result.idealAnswer} /></div>
                     </div>
                   ) : null}
                 </div>

@@ -285,4 +285,69 @@ describe("InterviewBox", () => {
     expect(api.mock.calls.some(([url]) => String(url).startsWith("/session/standard-session"))).toBe(false);
     expect(lastCall("/session/start")).toBeTruthy();
   });
+
+  it("shows what each question is about and how it is asked", async () => {
+    api.mockResolvedValueOnce({ ...started, subtopic: "Scope & closures", type: "scenario" });
+    render(<InterviewBox />);
+    expect(await screen.findByText("Scope & closures")).toBeTruthy();
+    expect(screen.getByText("Scenario")).toBeTruthy();
+  });
+
+  it("renders code and key terms inside the question as formatted text, with no raw markers", async () => {
+    api.mockResolvedValueOnce({ ...started, question: "A **counter** declares `let count = 0` and returns an inner function. What happens to `count` across calls?" });
+    const { container } = render(<InterviewBox />);
+    await screen.findByLabelText("Your answer");
+    expect(Array.from(container.querySelectorAll("code.rt-code")).map((node) => node.textContent)).toEqual(["let count = 0", "count"]);
+    expect(container.querySelector("strong.rt-term")?.textContent).toBe("counter");
+    expect(container.textContent).not.toMatch(/`|\*\*/);
+  });
+
+  it("gives the answer box real height instead of the one-line field default", async () => {
+    api.mockResolvedValueOnce(started);
+    render(<InterviewBox />);
+    const box = await screen.findByLabelText("Your answer");
+    expect(box.className).toMatch(/!min-h-\[\d{3}px\]/);
+  });
+
+  it("continues an unfinished session opened from the dashboard", async () => {
+    params = new URLSearchParams("session=s9");
+    api.mockResolvedValueOnce({
+      sessionId: "s9", mode: "resume", status: "in_progress", topic: "Resume interview", level: "intermediate", answeredCount: 2, focus: [],
+      done: false, totalQuestions: 5, questionNumber: 3, question: "Why does binary search need a sorted array?", questionId: "dsa.x::cc", subtopic: "Sorting & binary search", type: "concept",
+    });
+    render(<InterviewBox />);
+
+    expect(await screen.findByText(/binary search need a sorted array/i)).toBeTruthy();
+    expect(screen.getByText("Question 3 of 5")).toBeTruthy();
+    expect(screen.getByText(/Resume interview/)).toBeTruthy();
+    expect(api.mock.calls.map(([url]) => url)).toEqual(["/session/s9"]);
+  });
+
+  it("opens the saved report when the session is already finished", async () => {
+    params = new URLSearchParams("session=s10");
+    api
+      .mockResolvedValueOnce({ sessionId: "s10", mode: "standard", status: "completed", topic: "DSA", level: "beginner", answeredCount: 5, focus: [], done: true, totalQuestions: 5, questionNumber: 5 })
+      .mockResolvedValueOnce(finished);
+    render(<InterviewBox />);
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/result"));
+    expect(lastCall("/session/finish")?.[1]?.body).toEqual({ sessionId: "s10" });
+    expect(api.mock.calls.some(([url]) => url === "/session/start")).toBe(false);
+  });
+
+  it("never silently starts a different session when the requested one cannot be opened", async () => {
+    params = new URLSearchParams("session=gone");
+    api.mockRejectedValueOnce(new ApiError("This session no longer exists.", 404, "SESSION_NOT_FOUND"));
+    render(<InterviewBox />);
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(/could not be opened/i);
+    expect(api.mock.calls.some(([url]) => url === "/session/start")).toBe(false);
+  });
+
+  it("offers a way to save and leave, pointing at the dashboard where the round can be continued", async () => {
+    api.mockResolvedValueOnce(started);
+    render(<InterviewBox />);
+    const link = await screen.findByRole("link", { name: /save and exit/i });
+    expect(link.getAttribute("href")).toBe("/dashboard");
+  });
 });

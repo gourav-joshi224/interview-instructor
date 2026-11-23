@@ -41,12 +41,17 @@ export type ResumeProfile = {
   unmapped: string[];
 };
 
+export type QuestionType = "concept" | "scenario" | "debugging" | "design" | "tradeoff" | "coding";
+
 export type SessionPosition = {
   done: boolean;
   totalQuestions: number;
   questionNumber: number;
   question?: string;
   questionId?: string;
+  /** What the current question is about and how it is asked. */
+  subtopic?: string;
+  type?: QuestionType;
 };
 
 export type StartSessionResponse = SessionPosition & {
@@ -74,6 +79,7 @@ export type PointVerdict = "covered" | "partial" | "missed";
 export type QuestionResult = {
   questionId: string;
   topicId: string;
+  subtopicId: string;
   score: number;
   concept: string;
   subtopic: string;
@@ -97,7 +103,7 @@ export type InterviewFinalReport = {
   technicalFeedback: string;
   improvementPlan: string;
   skillBreakdown: Array<{ skill: string; score: number }>;
-  learningResources: Array<{ title: string; url: string }>;
+  learningResources: Array<{ title: string; url: string; reason?: string }>;
 };
 
 export type FinishResponse = {
@@ -124,5 +130,8 @@ export type SessionSummary = {
   status: "completed" | "in_progress";
   overallScore: number | null;
   readiness: Readiness | null;
+  /** Unfinished and created by the current engine, so it can be continued. */
+  resumable: boolean;
+  answeredCount: number;
   createdAt: string | null;
 };

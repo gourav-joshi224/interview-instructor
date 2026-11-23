@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ResumeSetup } from "@/components/ResumeSetup";
@@ -149,5 +149,51 @@ describe("ResumeSetup", () => {
   it("tells the user the PDF is not saved", () => {
     render(<ResumeSetup />);
     expect(screen.getByText(/never saved/i)).toBeTruthy();
+  });
+
+  describe("drag and drop", () => {
+    const zone = () => document.querySelector("label[for=resume-file]") as HTMLElement;
+    const dropOn = (files: File[]) => fireEvent.drop(zone(), { dataTransfer: { files, types: ["Files"] } });
+
+    it("analyses a PDF dropped on the upload area", async () => {
+      api.mockResolvedValueOnce(profile);
+      render(<ResumeSetup />);
+      dropOn([pdf()]);
+
+      expect(await screen.findByText("Backend engineer building payment APIs")).toBeTruthy();
+      expect((api.mock.calls[0][1]?.formData as FormData).get("file")).toBeInstanceOf(File);
+    });
+
+    it("highlights the area while a file is dragged over it and clears the highlight on leave", () => {
+      render(<ResumeSetup />);
+      expect(zone().getAttribute("data-dragging")).toBe("false");
+      fireEvent.dragOver(zone(), { dataTransfer: { types: ["Files"] } });
+      expect(zone().getAttribute("data-dragging")).toBe("true");
+      expect(screen.getByText("Drop your PDF here")).toBeTruthy();
+      fireEvent.dragLeave(zone(), { relatedTarget: document.body });
+      expect(zone().getAttribute("data-dragging")).toBe("false");
+    });
+
+    it("clears the highlight after a drop", async () => {
+      api.mockResolvedValueOnce(profile);
+      render(<ResumeSetup />);
+      fireEvent.dragOver(zone(), { dataTransfer: { types: ["Files"] } });
+      dropOn([pdf()]);
+      await screen.findByText("Backend engineer building payment APIs");
+    });
+
+    it("rejects a dropped non-PDF and more than one file without calling the server", () => {
+      render(<ResumeSetup />);
+      dropOn([new File(["x"], "cv.docx", { type: "application/msword" })]);
+      expect(screen.getByRole("alert").textContent).toMatch(/pdf/i);
+      dropOn([pdf(), pdf()]);
+      expect(screen.getByRole("alert").textContent).toMatch(/one pdf at a time/i);
+      expect(api).not.toHaveBeenCalled();
+    });
+
+    it("tells the user that dropping is supported", () => {
+      render(<ResumeSetup />);
+      expect(screen.getByText(/drag and drop your pdf here/i)).toBeTruthy();
+    });
   });
 });

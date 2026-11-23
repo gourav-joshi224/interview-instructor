@@ -12,6 +12,8 @@ const session = (id: string, topic: string, score: number | null, status: "compl
   status,
   overallScore: score,
   readiness: null,
+  resumable: false,
+  answeredCount: 0,
   createdAt: null,
 });
 
