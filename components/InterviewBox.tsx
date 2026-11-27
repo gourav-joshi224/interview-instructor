@@ -1,649 +1,445 @@
 "use client";
 
 import { motion } from "framer-motion";
-import {
-  ArrowRight,
-  CheckCircle2,
-  ClipboardList,
-  Home,
-  PenLine,
-  Sparkles,
-  Timer,
-} from "lucide-react";
+import { ArrowRight, CheckCircle2, Home, PenLine, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { buildBackendUrl } from "@/lib/backend";
-import { Logo } from "@/components/Logo";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RichText } from "@/components/RichText";
+import { LoadingScreen } from "@/components/LoadingScreen";
+import { ApiError, apiFetch } from "@/lib/api";
+import {
+  clearActiveSession,
+  readActiveSession,
+  readDraft,
+  saveLatestReport,
+  writeActiveSession,
+  writeDraft,
+} from "@/lib/active-session";
 import { useAuth } from "@/lib/auth-context";
-import { authHeaders } from "@/lib/api-client";
 import { saveSessionScore } from "@/lib/local-history";
-import { LoadingScreen } from "./LoadingScreen";
-import type { InterviewFinalReport, InterviewSessionAnswer } from "@/lib/types";
+import { decodeSkills, encodeSkill } from "@/lib/resume-skills";
+import type {
+  FinishResponse,
+  Level,
+  ProgressResponse,
+  QuestionType,
+  SessionState,
+  StartSessionResponse,
+} from "@/lib/types";
 
-const START_LOADING_MESSAGES = [
-  "Preparing interview session...",
-  "Generating first question...",
-  "Syncing session state...",
-];
+const START_MESSAGES = ["Choosing subtopics...", "Writing your questions...", "Checking difficulty and relevance..."];
+const FINISH_MESSAGES = ["Reading your answers...", "Checking each key point...", "Writing feedback and a study plan..."];
+const LEVEL_LABEL: Record<Level, string> = { beginner: "Beginner", intermediate: "Intermediate", advanced: "Advanced" };
+const SKIP_TEXT = "[skipped]";
 
-const NEXT_LOADING_MESSAGES = [
-  "Saving your answer...",
-  "Generating next question...",
-  "Preparing follow-up challenge...",
-];
-
-const FINISH_LOADING_MESSAGES = [
-  "Finalizing interview...",
-  "Analyzing full conversation...",
-  "Preparing final report...",
-];
-
-const SESSION_EXPIRED_MESSAGE = "Your session expired. Please sign in again.";
-
-const EXPERIENCE_VALUE_MAP: Record<string, string> = {
-  Junior: "Junior",
-  Mid: "Mid",
-  "Mid-Level": "Mid",
-  Senior: "Senior",
-};
-
-const DIFFICULTY_VALUE_MAP: Record<string, string> = {
-  "Warm Up": "Warm Up",
-  Medium: "Medium",
-  Hard: "Hard",
-  Epic: "Epic",
-  "On Call": "Medium",
-  "Incident Mode": "Hard",
-};
-
-const wait = (duration: number) =>
-  new Promise((resolve) => window.setTimeout(resolve, duration));
-
-const normalizeExperience = (value: string) => EXPERIENCE_VALUE_MAP[value] ?? value;
-
-const normalizeDifficulty = (value: string) => DIFFICULTY_VALUE_MAP[value] ?? value;
-
-const getSeenQuestionsStorageKey = (topicId: string) =>
-  `ig_seen_${topicId.toLowerCase().replace(/ /g, "_")}`;
-
-const QUESTION_ID_SEPARATOR = "::";
-
-const isQuestionId = (value: unknown): value is string =>
-  typeof value === "string" &&
-  value.includes(QUESTION_ID_SEPARATOR) &&
-  value.split(QUESTION_ID_SEPARATOR).length === 2 &&
-  value.split(QUESTION_ID_SEPARATOR).every((part) => part.trim().length > 0);
-
-const readSeenQuestionIds = (topicId: string): string[] => {
-  try {
-    const storedQuestionIds = localStorage.getItem(getSeenQuestionsStorageKey(topicId));
-    const parsedQuestionIds = storedQuestionIds ? JSON.parse(storedQuestionIds) : [];
-
-    return Array.isArray(parsedQuestionIds)
-      ? parsedQuestionIds.filter(isQuestionId)
-      : [];
-  } catch {
-    return [];
-  }
-};
-
-const saveSeenQuestionIds = (topicId: string, answers: InterviewSessionAnswer[]) => {
-  const seenQuestionsKey = getSeenQuestionsStorageKey(topicId);
-  const newQuestionIds = answers
-    .map((item) => item.questionId)
-    .filter(isQuestionId);
-
-  try {
-    const existingQuestionIds = readSeenQuestionIds(topicId);
-    const mergedQuestionIds = [...existingQuestionIds, ...newQuestionIds];
-    const deduplicatedQuestionIds = mergedQuestionIds.filter(
-      (item, index) => mergedQuestionIds.lastIndexOf(item) === index,
-    );
-    const cappedQuestionIds = deduplicatedQuestionIds.slice(-50);
-
-    localStorage.setItem(seenQuestionsKey, JSON.stringify(cappedQuestionIds));
-  } catch {
-    // Ignore localStorage persistence failures and continue to the report.
-  }
-};
-
-async function readApiError(response: Response, fallback: string) {
-  try {
-    const data = (await response.json()) as { error?: string };
-    return data.error || fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-type StartSessionResponse = {
-  sessionId?: string;
-  question?: string;
-  questionId?: string;
-};
-
-type ProgressSessionResponse = {
-  ok?: boolean;
-  question?: string;
-  questionId?: string;
-};
-
-type FinishResponse = {
+type Current = {
   sessionId: string;
-  topic: string;
-  experience: string;
-  difficulty: string;
+  question: string;
+  questionId: string;
+  questionNumber: number;
   totalQuestions: number;
-  answers: InterviewSessionAnswer[];
-  status: "completed";
-  report: InterviewFinalReport;
+  subtopic?: string;
+  type?: QuestionType;
 };
+
+const TYPE_LABEL: Record<QuestionType, string> = {
+  concept: "Concept",
+  scenario: "Scenario",
+  debugging: "Debugging",
+  design: "Design",
+  tradeoff: "Trade-offs",
+  coding: "Coding",
+};
+
+type Phase = "starting" | "answering" | "saving" | "finishing" | "ready-to-finish" | "error";
 
 export function InterviewBox() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, loading, getIdToken } = useAuth();
+  const { user, loading: authLoading, getIdToken, signIn } = useAuth();
+
+  // ?session=ID opens an existing session: continues it, or shows the saved report when it is finished.
+  const sessionParam = (searchParams.get("session") ?? "").trim();
+  const mode: "standard" | "resume" = searchParams.get("mode") === "resume" ? "resume" : "standard";
   const topic = searchParams.get("topic") ?? "";
-  const experience = searchParams.get("experience") ?? "";
-  const difficulty = searchParams.get("difficulty") ?? "";
-  const normalizedExperience = normalizeExperience(experience);
-  const normalizedDifficulty = normalizeDifficulty(difficulty);
-  const mode = searchParams.get("mode") === "resume" ? "resume" : "standard";
-  const followUpQuestion = (searchParams.get("followUpQuestion") ?? "").trim();
-  const totalQuestionsParam = Number.parseInt(searchParams.get("totalQuestions") ?? "", 10);
-  const totalQuestions = Number.isInteger(totalQuestionsParam) && totalQuestionsParam > 0
-    ? totalQuestionsParam
-    : 5;
+  const skillParams = searchParams.getAll("skill");
+  const skills = useMemo(() => (mode === "resume" ? decodeSkills(skillParams) : []), [mode, skillParams.join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
+  const levelParam = searchParams.get("level") ?? "";
+  const level: Level | null =
+    levelParam === "beginner" || levelParam === "intermediate" || levelParam === "advanced" ? levelParam : null;
+  const subtopics = useMemo(
+    () => (searchParams.get("subtopics") ?? "").split(",").map((item) => item.trim()).filter(Boolean),
+    [searchParams],
+  );
+  const focus = useMemo(() => searchParams.getAll("focus").filter(Boolean), [searchParams]);
+  const requestedTotal = Math.min(10, Math.max(1, Number.parseInt(searchParams.get("totalQuestions") ?? "5", 10) || 5));
+  const signature = `${sessionParam ? `session:${sessionParam}` : mode}|${topic}|${level}|${subtopics.join(",")}|${focus.join(",")}|${requestedTotal}|${skills.map(encodeSkill).join(";")}`;
+  const missingSetup = sessionParam ? false : !level || (mode === "resume" ? skills.length === 0 : !topic);
 
-  const [sessionId, setSessionId] = useState("");
-  const [question, setQuestion] = useState("");
-  const [questionId, setQuestionId] = useState("");
-  const [selectedSkill, setSelectedSkill] = useState("");
-  const [currentQuestionNumber, setCurrentQuestionNumber] = useState(1);
+  const [phase, setPhase] = useState<Phase>("starting");
+  const [current, setCurrent] = useState<Current | null>(null);
+  const [topicLabel, setTopicLabel] = useState("");
+  const [levelLabel, setLevelLabel] = useState<Level | null>(null);
   const [answer, setAnswer] = useState("");
-  const [answers, setAnswers] = useState<InterviewSessionAnswer[]>([]);
-  const [loadingStart, setLoadingStart] = useState(true);
-  const [loadingNext, setLoadingNext] = useState(false);
-  const [finishing, setFinishing] = useState(false);
   const [error, setError] = useState("");
-  const sessionStarted = useRef(false);
+  const [attempt, setAttempt] = useState(0);
+  // Guards against React strict mode running the effect twice, which would start two sessions.
+  const startedFor = useRef<string | null>(null);
 
-  const answerWordCount = useMemo(() => {
-    const trimmed = answer.trim();
-    return trimmed ? trimmed.split(/\s+/).length : 0;
-  }, [answer]);
+  const wordCount = useMemo(() => (answer.trim() ? answer.trim().split(/\s+/).length : 0), [answer]);
 
-  const answerPrompts = [
-    "Start with the architecture or mental model.",
-    "Call out edge cases and failure modes.",
-    "Explain tradeoffs before giving the final choice.",
-  ];
-
-  const missingSetup = useMemo(
-    () => !topic || !experience || !difficulty,
-    [difficulty, experience, topic],
+  const begin = useCallback(
+    (state: {
+      sessionId: string;
+      questionNumber: number;
+      totalQuestions: number;
+      question: string;
+      questionId: string;
+      topic: string;
+      level: Level;
+      subtopic?: string;
+      type?: QuestionType;
+    }) => {
+      setTopicLabel(state.topic);
+      setLevelLabel(state.level);
+      setCurrent({
+        sessionId: state.sessionId,
+        question: state.question,
+        questionId: state.questionId,
+        questionNumber: state.questionNumber,
+        totalQuestions: state.totalQuestions,
+        subtopic: state.subtopic,
+        type: state.type,
+      });
+      setAnswer(readDraft(state.sessionId, state.questionId));
+      setPhase("answering");
+    },
+    [],
   );
 
-  const isFinalQuestion = currentQuestionNumber >= totalQuestions;
-
-  useEffect(() => {
-    if (loading) {
-      return;
-    }
-
-    if (missingSetup) {
-      setLoadingStart(false);
-      return;
-    }
-
-    let active = true;
-
-    const initializeSession = async () => {
-      if (sessionStarted.current) return;
-      sessionStarted.current = true;
-
-      setLoadingStart(true);
+  const finish = useCallback(
+    async (sessionId: string) => {
+      setPhase("finishing");
       setError("");
-
       try {
-        const recentQuestionIds = readSeenQuestionIds(topic);
-
-        const startPromise = fetch(buildBackendUrl("/session/start"), {
-          method: "POST",
-          headers: await authHeaders(getIdToken),
-          body: JSON.stringify({
-            topic,
-            experience: normalizedExperience,
-            difficulty: normalizedDifficulty,
-            totalQuestions,
-            recentQuestionIds,
-            userId: user?.uid ?? null,
-          }),
+        const report = await apiFetch<FinishResponse>("/session/finish", {
+          body: { sessionId },
+          getIdToken,
         });
-
-        const [startResponse] = await Promise.all([startPromise, wait(1500)]);
-
-        if (!startResponse.ok) {
-          if (startResponse.status === 401 || startResponse.status === 403) {
-            throw new Error(SESSION_EXPIRED_MESSAGE);
-          }
-          throw new Error(await readApiError(startResponse, "Unable to start interview session."));
-        }
-
-        const data = (await startResponse.json()) as StartSessionResponse;
-
-        if (!active) {
-          return;
-        }
-
-        const initialQuestion = followUpQuestion || data.question || "";
-        const initialQuestionId = data.questionId ?? "";
-
-        if (!data.sessionId || !initialQuestion) {
-          throw new Error("Failed to initialize interview session.");
-        }
-
-        setSessionId(data.sessionId);
-        setQuestion(initialQuestion);
-        setQuestionId(initialQuestionId);
-        setSelectedSkill("");
+        saveLatestReport(report);
+        saveSessionScore(report.topicId || topic || "resume", {
+          date: new Date().toISOString().slice(0, 10),
+          score: report.report.overallScore,
+          level: report.level,
+        });
+        clearActiveSession();
+        router.push("/result");
       } catch (requestError) {
-        if (!active) {
+        setError(requestError instanceof Error ? requestError.message : "Could not finish the interview.");
+        // Every answer is already saved, so the user can simply retry grading.
+        setPhase("ready-to-finish");
+      }
+    },
+    [getIdToken, router, topic],
+  );
+
+  // Start a new session, or resume the one this tab already has for the same setup.
+  useEffect(() => {
+    if (authLoading || !user || missingSetup || (!level && !sessionParam)) return;
+    const runKey = `${signature}#${attempt}`;
+    if (startedFor.current === runKey) return;
+    startedFor.current = runKey;
+
+    const run = async () => {
+      setPhase("starting");
+      setError("");
+      try {
+        const existingId = sessionParam || readActiveSession(signature);
+        if (existingId) {
+          try {
+            const state = await apiFetch<SessionState>(`/session/${existingId}`, { getIdToken });
+            if (state.status === "completed") {
+              if (sessionParam) {
+                // Reopening a finished session: finish returns the stored report without grading again.
+                setPhase("finishing");
+                await finish(state.sessionId);
+                return;
+              }
+            } else {
+              if (state.done || !state.question || !state.questionId) {
+                // Every answer was saved but grading never finished.
+                setTopicLabel(state.topic);
+                setLevelLabel(state.level);
+                setCurrent({ sessionId: state.sessionId, question: "", questionId: "", questionNumber: state.totalQuestions, totalQuestions: state.totalQuestions });
+                await finish(state.sessionId);
+                return;
+              }
+              begin({ ...state, question: state.question, questionId: state.questionId });
+              return;
+            }
+          } catch (resumeError) {
+            if (resumeError instanceof ApiError && resumeError.isAuthError) throw resumeError;
+            // Missing or unusable session: fall through and start a fresh one.
+          }
+          clearActiveSession();
+        }
+
+        if (sessionParam) throw new Error("That session could not be opened. It may have been created by an older version of the app.");
+
+        const started = await apiFetch<StartSessionResponse>("/session/start", {
+          body:
+            mode === "resume"
+              ? { mode: "resume", level, totalQuestions: requestedTotal, skills }
+              : {
+                  topic,
+                  level,
+                  totalQuestions: requestedTotal,
+                  ...(subtopics.length > 0 ? { subtopics } : {}),
+                  ...(focus.length > 0 ? { focus } : {}),
+                },
+          getIdToken,
+        });
+        writeActiveSession(started.sessionId, signature);
+        begin({ ...started, question: started.question ?? "", questionId: started.questionId ?? "" });
+      } catch (requestError) {
+        setError(requestError instanceof Error ? requestError.message : "Could not start the interview.");
+        setPhase("error");
+      }
+    };
+    void run();
+  }, [authLoading, user, missingSetup, level, signature, attempt, mode, topic, skills, requestedTotal, subtopics, focus, sessionParam, getIdToken, begin, finish]);
+
+  const submit = useCallback(
+    async (text: string) => {
+      if (!current || phase !== "answering") return;
+      const body = text.trim();
+      if (!body) {
+        setError("Write an answer first, or choose “I don’t know”.");
+        return;
+      }
+      setPhase("saving");
+      setError("");
+      try {
+        const next = await apiFetch<ProgressResponse>("/session/progress", {
+          body: { sessionId: current.sessionId, questionId: current.questionId, answer: body },
+          getIdToken,
+        });
+        writeDraft(current.sessionId, current.questionId, "");
+        if (next.done || !next.question || !next.questionId) {
+          await finish(current.sessionId);
           return;
         }
-
-        const message =
-          requestError instanceof Error
-            ? requestError.message
-            : "Something went wrong while starting the interview.";
-        setError(message);
-      } finally {
-        if (active) {
-          setLoadingStart(false);
-        }
+        setCurrent({
+          sessionId: current.sessionId,
+          question: next.question,
+          questionId: next.questionId,
+          questionNumber: next.questionNumber,
+          totalQuestions: next.totalQuestions,
+          subtopic: next.subtopic,
+          type: next.type,
+        });
+        setAnswer(readDraft(current.sessionId, next.questionId));
+        setPhase("answering");
+      } catch (requestError) {
+        setError(requestError instanceof Error ? requestError.message : "Could not save your answer.");
+        setPhase("answering");
       }
-    };
+    },
+    [current, phase, getIdToken, finish],
+  );
 
-    void initializeSession();
-
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [topic, experience, difficulty, totalQuestions, loading]);
-
-  const moveToNextQuestion = async () => {
-    if (!answer.trim() || !question || !questionId || !sessionId || isFinalQuestion) {
-      setError("Answer the current question before moving ahead.");
-      return;
-    }
-
-    const nextAnswers = [...answers, { questionId, question, answer: answer.trim() }];
-    setLoadingNext(true);
-    setError("");
-
-    try {
-      const [progressResponse] = await Promise.all([
-        fetch(buildBackendUrl("/session/progress"), {
-          method: "POST",
-          headers: await authHeaders(getIdToken),
-          body: JSON.stringify({
-            sessionId,
-            topic,
-            experience: normalizedExperience,
-            difficulty: normalizedDifficulty,
-            totalQuestions,
-            answers: nextAnswers,
-          }),
-        }),
-        wait(1200),
-      ]);
-
-      if (!progressResponse.ok) {
-        if (progressResponse.status === 401 || progressResponse.status === 403) {
-          throw new Error(SESSION_EXPIRED_MESSAGE);
-        }
-        throw new Error(await readApiError(progressResponse, "Unable to save current interview progress."));
-      }
-
-      const progressData = (await progressResponse.json()) as ProgressSessionResponse;
-
-      if (!progressData.question || !progressData.questionId) {
-        throw new Error("Could not generate the next interview question.");
-      }
-
-      setAnswers(nextAnswers);
-      setCurrentQuestionNumber((value) => value + 1);
-      setQuestion(progressData.question);
-      setQuestionId(progressData.questionId);
-      setSelectedSkill("");
-      setAnswer("");
-    } catch (requestError) {
-      const message =
-        requestError instanceof Error
-          ? requestError.message
-          : "Something went wrong while moving to the next question.";
-      setError(message);
-    } finally {
-      setLoadingNext(false);
-    }
+  const onAnswerChange = (value: string) => {
+    setAnswer(value);
+    if (current) writeDraft(current.sessionId, current.questionId, value);
   };
-
-  const finishInterview = async () => {
-    if (!answer.trim() || !question || !questionId || !sessionId) {
-      setError("Answer the final question before finishing the interview.");
-      return;
-    }
-
-    const finalAnswers = [...answers, { questionId, question, answer: answer.trim() }];
-    setFinishing(true);
-    setError("");
-
-    try {
-      const [finishResponse] = await Promise.all([
-        fetch(buildBackendUrl("/session/finish"), {
-          method: "POST",
-          headers: await authHeaders(getIdToken),
-          body: JSON.stringify({
-            sessionId,
-            answers: finalAnswers,
-          }),
-        }),
-        wait(1800),
-      ]);
-
-      if (!finishResponse.ok) {
-        if (finishResponse.status === 401 || finishResponse.status === 403) {
-          throw new Error(SESSION_EXPIRED_MESSAGE);
-        }
-        throw new Error(await readApiError(finishResponse, "Unable to finish interview right now."));
-      }
-
-      const report = (await finishResponse.json()) as FinishResponse;
-      saveSeenQuestionIds(topic, report.answers);
-      saveSessionScore(topic, {
-        date: new Date().toISOString().slice(0, 10),
-        score: report.report.overallScore,
-        difficulty,
-        experience,
-      });
-      sessionStorage.setItem("latest-interview-report", JSON.stringify(report));
-      sessionStorage.removeItem("latest-interview-result");
-      router.push("/result");
-    } catch (requestError) {
-      const message =
-        requestError instanceof Error
-          ? requestError.message
-          : "Something went wrong while finishing the interview.";
-      setError(message);
-      setFinishing(false);
-    }
-  };
-
-  if (loadingStart) {
-    return (
-      <LoadingScreen
-        title="Starting Interview"
-        messages={START_LOADING_MESSAGES}
-        subtitle="Setting up your interview session and generating the first question."
-      />
-    );
-  }
-
-  if (loadingNext) {
-    return (
-      <LoadingScreen
-        title="Next Question"
-        messages={NEXT_LOADING_MESSAGES}
-        subtitle="Saving your response and preparing the next challenge."
-      />
-    );
-  }
-
-  if (finishing) {
-    return (
-      <LoadingScreen
-        title="Final Analysis"
-        messages={FINISH_LOADING_MESSAGES}
-        subtitle="Analyzing your full interview conversation for final report generation."
-      />
-    );
-  }
 
   if (missingSetup) {
     return (
       <div className="editor-panel mx-auto max-w-3xl space-y-4 p-8 text-center">
         <p className="section-kicker">Missing setup</p>
         <h1 className="text-type-h2 text-[var(--color-text-primary)]">Start from the setup screen first.</h1>
-        <p className="text-sm leading-7 text-[var(--color-text-secondary)]">
-          Topic, experience, and heat mode are required to start the interview session.
-        </p>
-        <div className="pt-2">
-          <Link href="/" className="primary-btn">
-            Back to setup
-          </Link>
+        <p className="text-sm leading-7 text-[var(--color-text-secondary)]">{mode === "resume" ? "A level and at least one skill from your resume are required." : "A topic and a level are required to start an interview."}</p>
+        <Link href="/" className="primary-btn">Back to setup</Link>
+      </div>
+    );
+  }
+
+  if (!authLoading && !user) {
+    return (
+      <div className="editor-panel mx-auto max-w-3xl space-y-4 p-8 text-center">
+        <p className="section-kicker">Sign in required</p>
+        <h1 className="text-type-h2 text-[var(--color-text-primary)]">Sign in to continue your interview.</h1>
+        <button type="button" className="primary-btn" onClick={() => void signIn()}>
+          Sign in with Google
+        </button>
+      </div>
+    );
+  }
+
+  if (authLoading || phase === "starting") {
+    return <LoadingScreen title="Preparing your interview" messages={START_MESSAGES} subtitle="Writing questions for your topic and level." />;
+  }
+
+  if (phase === "finishing") {
+    return <LoadingScreen title="Reviewing your answers" messages={FINISH_MESSAGES} subtitle="This usually takes 10 to 30 seconds." />;
+  }
+
+  if (phase === "error" || (phase === "ready-to-finish" && current)) {
+    return (
+      <div className="editor-panel mx-auto max-w-3xl space-y-4 p-8 text-center" role="alert">
+        <TriangleAlert className="mx-auto h-8 w-8 text-[var(--color-danger)]" strokeWidth={2} />
+        <h1 className="text-type-h2 text-[var(--color-text-primary)]">
+          {phase === "error" ? "Could not start the interview" : "Your answers are saved"}
+        </h1>
+        <p className="text-sm leading-7 text-[var(--color-text-secondary)]">{error}</p>
+        <div className="flex flex-wrap justify-center gap-3 pt-2">
+          {phase === "ready-to-finish" && current ? (
+            <button type="button" className="primary-btn" onClick={() => void finish(current.sessionId)}>
+              Try grading again
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={() => setAttempt((value) => value + 1)}
+            >
+              Try again
+            </button>
+          )}
+          <Link href="/" className="secondary-btn">Back to setup</Link>
         </div>
       </div>
     );
   }
 
+  if (!current) return null;
+
+  const isLast = current.questionNumber >= current.totalQuestions;
+  const saving = phase === "saving";
+  const progressPercent = ((current.questionNumber - 1) / current.totalQuestions) * 100;
+  const shownLevel = levelLabel ?? level;
+
   return (
-    <div className="flex w-full flex-col gap-5">
-      <motion.section
-        initial={{ opacity: 0, y: 18 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="surface-card overflow-hidden rounded-[2rem]"
-      >
-        <div className="bg-gradient-balance-card px-6 py-7 text-[var(--color-text-on-dark)] sm:px-8 lg:px-10">
-          <div className="grid gap-5 xl:grid-cols-[minmax(0,1.1fr)_360px] xl:items-end">
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center gap-3">
-                <Logo mode="small" tone="light" ariaLabel="BackendGym interview logo" className="h-9 w-9" />
-                <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-white/70">
-                  Active Interview Session
-                </p>
-                <div className="dashboard-tile inline-flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-white/78">
-                  <Timer className="h-3.5 w-3.5 text-[var(--color-accent)]" strokeWidth={2.2} />
-                  Question {currentQuestionNumber} of {totalQuestions}
-                </div>
-              </div>
-              <h1 className="max-w-4xl text-type-h1 text-white">
-                Stay in flow and answer like you are whiteboarding a production decision live.
-              </h1>
-              <p className="max-w-3xl text-sm leading-7 text-white/76 sm:text-base">
-                The prompt, progress, and answer tools now live in one workspace so you can think, structure, and submit without fighting the layout.
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+      <motion.section initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="surface-card overflow-hidden rounded-[2rem]">
+        <div className="bg-gradient-balance-card px-6 py-5 text-[var(--color-text-on-dark)] sm:px-8">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+              <span>{topicLabel || topic}</span>
+              {shownLevel ? (
+                <>
+                  <span className="text-white/50">/</span>
+                  <span>{LEVEL_LABEL[shownLevel]}</span>
+                </>
+              ) : null}
+              {focus.length > 0 ? <span className="rounded-full bg-white/15 px-3 py-0.5 text-xs">Weak-area retry</span> : null}
+            </div>
+            <div className="flex items-center gap-3">
+              <p className="numeric-tabular text-sm font-semibold">
+                Question {current.questionNumber} of {current.totalQuestions}
               </p>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-1">
-              {[
-                ["Topic", topic],
-                ["Experience", experience],
-                ["Mode", mode === "resume" ? "Resume mode" : "Standard mode"],
-                ["Pressure", difficulty],
-              ].map(([label, value]) => (
-                <div key={label} className="dashboard-tile rounded-[1.4rem] px-4 py-4">
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-white/58">{label}</p>
-                  <p className="mt-2 text-sm font-semibold text-white">{value}</p>
-                </div>
-              ))}
+              <Link href="/dashboard" aria-label="Save and exit. Your progress is saved." className="inline-flex h-10 items-center gap-2 rounded-full bg-white/15 px-4 text-sm font-semibold text-white transition hover:bg-white/25">
+                <Home className="h-4 w-4" strokeWidth={1.8} />
+                Save and exit
+              </Link>
             </div>
           </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-[rgba(255,255,255,0.42)] px-6 py-4 sm:px-8 lg:px-10">
-          <div className="flex flex-wrap gap-2 text-type-caption uppercase text-[var(--color-text-secondary)]">
-            <span>{topic}</span>
-            <span>/</span>
-            <span>{experience}</span>
-            <span>/</span>
-            <span>{mode === "resume" ? "Resume" : "Standard"}</span>
-            <span>/</span>
-            <span>#{currentQuestionNumber} of {totalQuestions}</span>
+          <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-white/20" role="progressbar" aria-valuemin={0} aria-valuemax={current.totalQuestions} aria-valuenow={current.questionNumber - 1}>
+            <div className="h-full rounded-full bg-[var(--color-accent)] transition-[width] duration-300" style={{ width: `${progressPercent}%` }} />
           </div>
-          <Link
-            href="/"
-            aria-label="Go to home"
-            className="inline-flex h-11 items-center gap-2 rounded-full bg-white/70 px-4 text-sm font-semibold text-[var(--color-primary-dark)] transition hover:bg-white"
-          >
-            <Home className="h-4 w-4" strokeWidth={1.8} />
-            Exit session
-          </Link>
         </div>
       </motion.section>
 
-      <div className="grid gap-5 2xl:grid-cols-[minmax(340px,0.32fr)_minmax(0,0.68fr)]">
-        <motion.section
-          initial={{ opacity: 0, y: 18 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.05 }}
-          className="editor-panel space-y-5 p-6 sm:p-7"
-        >
-          <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-[1.15rem] bg-[rgba(20,69,22,0.08)] text-[var(--color-primary-dark)]">
-              <ClipboardList className="h-5 w-5" strokeWidth={2} />
-            </div>
-            <div>
-              <p className="section-kicker">Current Interview Question</p>
-              <h2 className="mt-1 text-type-h3 text-[var(--color-text-primary)]">Prompt and framing</h2>
-            </div>
-          </div>
-          <div className="rounded-[1.5rem] bg-[linear-gradient(180deg,rgba(20,69,22,0.06)_0%,rgba(176,236,112,0.1)_100%)] p-5">
-            <p className="text-lg font-semibold leading-8 text-[var(--color-text-primary)]">
-              {question || "No question available."}
-            </p>
-            {selectedSkill ? (
-              <div className="mt-4 inline-flex items-center gap-2 rounded-full bg-[rgba(176,236,112,0.22)] px-4 py-2 text-sm font-medium text-[var(--color-primary-dark)]">
-                <Sparkles className="h-4 w-4" strokeWidth={1.8} />
-                Skill focus: {selectedSkill}
-              </div>
-            ) : null}
-          </div>
+      <motion.section
+        key={current.questionId}
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ delay: 0.05 }}
+        aria-labelledby="question-heading"
+        className="editor-panel relative overflow-hidden px-6 py-7 sm:px-10 sm:py-9"
+      >
+        <span aria-hidden="true" className="absolute inset-y-0 left-0 w-1.5 bg-[linear-gradient(180deg,var(--color-primary)_0%,var(--color-accent)_100%)]" />
+        <div className="flex flex-wrap items-center gap-2">
+          <p id="question-heading" className="section-kicker">Question {current.questionNumber}</p>
+          {current.subtopic ? <span className="rounded-full bg-[rgba(20,69,22,0.08)] px-3 py-1 text-xs font-semibold text-[var(--color-primary-dark)]">{current.subtopic}</span> : null}
+          {current.type ? <span className="rounded-full bg-[rgba(176,236,112,0.3)] px-3 py-1 text-xs font-semibold text-[var(--color-primary-dark)]">{TYPE_LABEL[current.type]}</span> : null}
+        </div>
+        <div className="mt-5 max-w-[68ch] text-[1.2rem] leading-[2.05rem] tracking-[0.005em] text-[var(--color-text-primary)] sm:text-[1.3rem] sm:leading-[2.2rem]">
+          <RichText text={current.question} variant="question" />
+        </div>
+        <p className="mt-6 text-sm leading-6 text-[var(--color-text-secondary)]">
+          Explain your reasoning in your own words. Mention trade-offs and edge cases where they apply.
+        </p>
+      </motion.section>
 
-          <div className="grid gap-3 sm:grid-cols-3">
-            {[
-              ["Answer depth", "Show system tradeoffs, not just the final choice."],
-              ["Signal quality", "Mention constraints, bottlenecks, and failure paths."],
-              ["Delivery", "Keep the explanation structured enough to sound confident."],
-            ].map(([title, body]) => (
-              <div key={title} className="soft-card rounded-[1.25rem] p-4">
-                <p className="text-sm font-semibold text-[var(--color-text-primary)]">{title}</p>
-                <p className="mt-2 text-sm leading-6 text-[var(--color-text-secondary)]">{body}</p>
-              </div>
-            ))}
-          </div>
-        </motion.section>
+      <motion.section initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} className="editor-panel space-y-4 p-6 sm:p-8">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label htmlFor="answer-box" className="flex items-center gap-2 text-sm font-semibold text-[var(--color-primary-dark)]">
+            <PenLine className="h-4 w-4" strokeWidth={2} />
+            Your answer
+          </label>
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-text-secondary)]">
+            {wordCount} words · draft saved
+          </p>
+        </div>
 
-        <motion.section
-          initial={{ opacity: 0, y: 18 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.1 }}
-          className="editor-panel space-y-5 p-6 sm:p-7"
-        >
-          <div>
-            <p className="section-kicker">Your Answer</p>
-            <p className="mt-2 text-sm leading-6 text-[var(--color-text-secondary)]">
-              Explain your reasoning clearly, including tradeoffs and edge cases.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {answerPrompts.map((prompt) => (
-              <button
-                key={prompt}
-                type="button"
-                onClick={() =>
-                  setAnswer((current) =>
-                    current.trim() ? `${current.trim()}\n\n${prompt}` : `${prompt}\n`,
-                  )
-                }
-                className="inline-flex min-h-11 items-center rounded-full border border-[rgba(65,105,67,0.14)] bg-white px-4 text-sm font-medium text-[var(--color-primary-dark)] transition hover:-translate-y-0.5 hover:border-[rgba(65,105,67,0.28)]"
-              >
-                {prompt}
-              </button>
-            ))}
-          </div>
+        <textarea
+          id="answer-box"
+          value={answer}
+          onChange={(event) => onAnswerChange(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+              event.preventDefault();
+              void submit(answer);
+            }
+          }}
+          disabled={saving}
+          placeholder="Write your answer here. Press Ctrl+Enter (or Cmd+Enter) to submit."
+          // .interactive-field sets a 52px min-height that outranks utility classes, hence the important modifier.
+          className="interactive-field !min-h-[280px] resize-y px-5 py-4 text-base leading-8"
+        />
 
-          <div className="rounded-[1.6rem] border border-[rgba(65,105,67,0.12)] bg-[rgba(255,255,255,0.72)] p-3">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-[1.2rem] bg-[rgba(20,69,22,0.05)] px-4 py-3">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--color-primary-dark)]">
-                  <PenLine className="h-4 w-4" strokeWidth={2} />
-                Answer workspace
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-text-secondary)]">
-                <span>{answerWordCount} words</span>
-                <span>/</span>
-                <span>{answer.trim() ? "Draft in progress" : "Start drafting"}</span>
-              </div>
-            </div>
+        {error ? (
+          <p className="text-sm font-medium text-[var(--color-danger)]" role="alert">
+            {error}
+          </p>
+        ) : null}
 
-            <textarea
-              value={answer}
-              onChange={(event) => setAnswer(event.target.value)}
-              placeholder="Walk through your approach for this question..."
-              className="interactive-field min-h-[420px] resize-none border-0 bg-transparent px-4 py-3 text-base leading-7 shadow-none focus:translate-y-0 focus:border-0 focus:bg-transparent focus:shadow-none"
-            />
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-3">
-            {[
-              { label: "State the approach", icon: CheckCircle2 },
-              { label: "Cover constraints", icon: Sparkles },
-              { label: "Close with tradeoffs", icon: ArrowRight },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <div key={item.label} className="soft-card flex items-center gap-3 rounded-[1.25rem] p-4">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[rgba(176,236,112,0.18)] text-[var(--color-primary-dark)]">
-                    <Icon className="h-4 w-4" strokeWidth={2} />
-                  </div>
-                  <p className="text-sm font-medium text-[var(--color-text-primary)]">{item.label}</p>
-                </div>
-              );
-            })}
-          </div>
-
-          {error ? <p className="text-sm font-medium text-[var(--color-danger)]">{error}</p> : null}
-
-          <div className="flex flex-col gap-3 border-t border-[rgba(65,105,67,0.12)] pt-5 sm:flex-row sm:items-center sm:justify-between">
-            <Link
-              href="/"
-              className="text-sm font-medium text-[var(--color-primary)] transition hover:text-[var(--color-primary-dark)]"
-            >
-              Reset session
-            </Link>
-            <div className="flex flex-col gap-3 sm:flex-row">
-              {!isFinalQuestion ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void moveToNextQuestion();
-                  }}
-                  disabled={!answer.trim()}
-                  className="primary-btn disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Next Question
-                  <ArrowRight className="h-4 w-4" strokeWidth={1.8} />
-                </button>
-              ) : null}
-
-              {isFinalQuestion ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void finishInterview();
-                  }}
-                  disabled={!answer.trim()}
-                  className="primary-btn disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Finish Interview
-                  <CheckCircle2 className="h-4 w-4" strokeWidth={1.8} />
-                </button>
-              ) : null}
-            </div>
-          </div>
-        </motion.section>
-      </div>
+        <div className="flex flex-col gap-3 border-t border-[rgba(65,105,67,0.12)] pt-5 sm:flex-row sm:items-center sm:justify-between">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void submit(SKIP_TEXT)}
+            className="text-sm font-medium text-[var(--color-primary)] transition hover:text-[var(--color-primary-dark)] disabled:opacity-40"
+          >
+            I don’t know this one
+          </button>
+          <button
+            type="button"
+            onClick={() => void submit(answer)}
+            disabled={saving || !answer.trim()}
+            className="primary-btn disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {saving ? (
+              <>
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
+                Saving...
+              </>
+            ) : isLast ? (
+              <>
+                Finish interview
+                <CheckCircle2 className="h-4 w-4" strokeWidth={1.8} />
+              </>
+            ) : (
+              <>
+                Next question
+                <ArrowRight className="h-4 w-4" strokeWidth={1.8} />
+              </>
+            )}
+          </button>
+        </div>
+      </motion.section>
     </div>
   );
 }

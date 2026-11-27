@@ -1,74 +1,56 @@
-import type { DashboardData, DashboardInsight, SkillBreakdown, StoredInterviewResult } from "@/lib/types";
+import type { Level, SessionSummary } from "@/lib/types";
 
-const SKILL_LABELS: Record<keyof SkillBreakdown, string> = {
-  architecture: "architecture",
-  scalability: "scalability",
-  dataModeling: "data modeling",
-  caching: "caching",
+export type TopicAverage = { topicId: string; topic: string; sessions: number; average: number };
+
+export type DashboardStats = {
+  completed: SessionSummary[];
+  averageScore: number | null;
+  /** Latest minus earliest score across the visible completed sessions, or null with fewer than two. */
+  trendDelta: number | null;
+  trend: Array<{ id: string; label: string; score: number }>;
+  byTopic: TopicAverage[];
 };
 
-export function calculateSkillAverages(interviews: StoredInterviewResult[]): SkillBreakdown {
-  if (interviews.length === 0) {
-    return {
-      architecture: 0,
-      scalability: 0,
-      dataModeling: 0,
-      caching: 0,
-    };
-  }
+export const LEVEL_LABEL: Record<Level, string> = {
+  beginner: "Beginner",
+  intermediate: "Intermediate",
+  advanced: "Advanced",
+};
 
-  const totals = interviews.reduce(
-    (accumulator, interview) => ({
-      architecture: accumulator.architecture + interview.skillBreakdown.architecture,
-      scalability: accumulator.scalability + interview.skillBreakdown.scalability,
-      dataModeling: accumulator.dataModeling + interview.skillBreakdown.dataModeling,
-      caching: accumulator.caching + interview.skillBreakdown.caching,
-    }),
-    {
-      architecture: 0,
-      scalability: 0,
-      dataModeling: 0,
-      caching: 0,
-    },
-  );
+export function summarizeSessions(sessions: SessionSummary[]): DashboardStats {
+  // The API returns newest first.
+  const completed = sessions.filter((session) => session.status === "completed" && session.overallScore !== null);
 
-  return {
-    architecture: Math.round((totals.architecture / interviews.length) * 10) / 10,
-    scalability: Math.round((totals.scalability / interviews.length) * 10) / 10,
-    dataModeling: Math.round((totals.dataModeling / interviews.length) * 10) / 10,
-    caching: Math.round((totals.caching / interviews.length) * 10) / 10,
-  };
-}
+  const averageScore =
+    completed.length > 0
+      ? Math.round(completed.reduce((sum, session) => sum + (session.overallScore ?? 0), 0) / completed.length)
+      : null;
 
-export function buildInsight(averages: SkillBreakdown): DashboardInsight {
-  const entries = Object.entries(averages) as Array<[keyof SkillBreakdown, number]>;
-  const strongest = entries.reduce((best, current) => (current[1] > best[1] ? current : best));
-  const weakest = entries.reduce((best, current) => (current[1] < best[1] ? current : best));
+  const trendDelta =
+    completed.length >= 2
+      ? (completed[0].overallScore ?? 0) - (completed[completed.length - 1].overallScore ?? 0)
+      : null;
 
-  return {
-    strongestSkill: strongest[0],
-    weakestSkill: weakest[0],
-    strongestMessage: `Your strongest skill is ${SKILL_LABELS[strongest[0]]}.`,
-    improvementMessage: `You should improve ${SKILL_LABELS[weakest[0]]}.`,
-  };
-}
-
-export function buildDashboardData(interviews: StoredInterviewResult[]): DashboardData {
-  const averages = calculateSkillAverages(interviews);
-  const insight = buildInsight(averages);
-  const latestScores = [...interviews]
+  const trend = [...completed]
     .slice(0, 10)
     .reverse()
-    .map((interview, index) => ({
-      interviewId: interview.interviewId ?? `session-${index + 1}`,
-      label: `#${index + 1}`,
-      score: interview.score,
-    }));
+    .map((session, index) => ({ id: session.sessionId, label: `#${index + 1}`, score: session.overallScore ?? 0 }));
 
-  return {
-    interviews,
-    averages,
-    latestScores,
-    insight,
-  };
+  const groups = new Map<string, { topic: string; scores: number[] }>();
+  for (const session of completed) {
+    const key = session.topicId || session.topic;
+    const group = groups.get(key) ?? { topic: session.topic, scores: [] };
+    group.scores.push(session.overallScore ?? 0);
+    groups.set(key, group);
+  }
+  const byTopic = [...groups.entries()]
+    .map(([topicId, group]) => ({
+      topicId,
+      topic: group.topic,
+      sessions: group.scores.length,
+      average: Math.round(group.scores.reduce((sum, score) => sum + score, 0) / group.scores.length),
+    }))
+    .sort((left, right) => left.average - right.average);
+
+  return { completed, averageScore, trendDelta, trend, byTopic };
 }

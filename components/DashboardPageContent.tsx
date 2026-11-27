@@ -1,106 +1,79 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { DashboardClient } from "@/components/DashboardClient";
 import { LoadingScreen } from "@/components/LoadingScreen";
+import { ApiError, apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { authHeaders } from "@/lib/api-client";
-import { buildBackendUrl } from "@/lib/backend";
-import { buildDashboardData } from "@/lib/dashboard";
-import type { StoredInterviewResult } from "@/lib/types";
-
-type DashboardSession = {
-  sessionId: string;
-  topic: string;
-  experience: string;
-  difficulty: string;
-  totalQuestions: number;
-  status: string;
-  overallScore: number | null;
-  createdAt: string;
-};
-
-const EMPTY_SKILL_BREAKDOWN = {
-  architecture: 0,
-  scalability: 0,
-  dataModeling: 0,
-  caching: 0,
-} as const;
-
-function mapSessionsToStoredInterviews(sessions: DashboardSession[]): StoredInterviewResult[] {
-  return sessions.map((session) => ({
-    interviewId: session.sessionId,
-    topic: session.topic,
-    experience: session.experience,
-    difficulty: session.difficulty,
-    totalQuestions: session.totalQuestions,
-    score: session.overallScore === null ? 0 : Math.round(session.overallScore) / 10,
-    strengths: [],
-    missingConcepts: [],
-    explanationForUser: "",
-    idealAnswer: "",
-    followUpQuestion: "",
-    skillBreakdown: { ...EMPTY_SKILL_BREAKDOWN },
-    learningResources: [],
-    question: `Session ${session.sessionId}`,
-    answer: "",
-  }));
-}
+import type { SessionSummary } from "@/lib/types";
 
 export function DashboardPageContent() {
-  const { user, getIdToken } = useAuth();
-  const [sessions, setSessions] = useState<DashboardSession[] | null>(null);
+  const { user, loading: authLoading, getIdToken, signIn } = useAuth();
+  const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
 
+  const uid = user?.uid;
   useEffect(() => {
+    if (authLoading || !uid) return;
     let active = true;
-
-    const loadSessions = async () => {
-      try {
-        const response = await fetch(buildBackendUrl("/dashboard/my-sessions?limit=20"), {
-          method: "GET",
-          headers: await authHeaders(getIdToken),
-        });
-
-        const payload = response.ok
-          ? (((await response.json()) as DashboardSession[]) ?? [])
-          : [];
-
-        if (active) {
-          setSessions(payload);
-        }
-      } catch {
-        if (active) {
-          setSessions([]);
-        }
-      }
-    };
-
-    void loadSessions();
-
+    setError("");
+    setSessions(null);
+    apiFetch<SessionSummary[]>("/dashboard/my-sessions?limit=20", { getIdToken })
+      .then((data) => active && setSessions(data))
+      .catch((requestError: unknown) => {
+        if (active) setError(requestError instanceof ApiError || requestError instanceof Error ? requestError.message : "Could not load your sessions.");
+      });
     return () => {
       active = false;
     };
-  }, [getIdToken]);
+    // getIdToken is recreated on every render of the auth provider; the user id is the real trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, uid, attempt]);
+
+  if (authLoading) {
+    return <LoadingScreen title="Loading dashboard" messages={["Checking your account..."]} />;
+  }
+
+  if (!user) {
+    return (
+      <div className="editor-panel mx-auto max-w-2xl space-y-4 p-8 text-center">
+        <p className="section-kicker">Dashboard</p>
+        <h1 className="text-type-h2 text-[var(--color-text-primary)]">Sign in to see your progress.</h1>
+        <button type="button" className="primary-btn" onClick={() => void signIn()}>
+          Sign in with Google
+        </button>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="editor-panel mx-auto max-w-2xl space-y-4 p-8 text-center" role="alert">
+        <h1 className="text-type-h2 text-[var(--color-text-primary)]">Could not load your sessions</h1>
+        <p className="text-sm leading-7 text-[var(--color-text-secondary)]">{error}</p>
+        <div className="flex justify-center gap-3">
+          <button type="button" className="primary-btn" onClick={() => setAttempt((value) => value + 1)}>
+            Try again
+          </button>
+          <Link href="/" className="secondary-btn">
+            Back to practice
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   if (sessions === null) {
     return (
       <LoadingScreen
-        title="Loading Dashboard"
-        messages={[
-          "Fetching your recent interviews...",
-          "Calculating score trends...",
-          "Preparing your progress cockpit...",
-        ]}
-        subtitle="Loading your saved sessions from the backend."
+        title="Loading dashboard"
+        messages={["Fetching your recent interviews...", "Calculating score trends..."]}
+        subtitle="Loading your saved sessions."
       />
     );
   }
 
-  return (
-    <DashboardClient
-      data={buildDashboardData(mapSessionsToStoredInterviews(sessions))}
-      sessions={sessions}
-      userName={user?.name ?? ""}
-    />
-  );
+  return <DashboardClient sessions={sessions} userName={user.name} />;
 }

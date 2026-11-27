@@ -27,17 +27,16 @@ export function HeroFullScreen() {
           <div className="max-w-3xl space-y-8">
             <div className="inline-flex items-center gap-3 rounded-full border border-white/12 bg-white/8 px-4 py-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-white/72 backdrop-blur-md">
               <Logo mode="icon" tone="light" />
-              Structured practice for backend interviews
+              Technical interview practice
             </div>
 
             <div className="space-y-5">
               <h1 className="max-w-2xl text-type-display tracking-[-0.02em] text-[var(--color-text-on-dark)]">
-                Turn backend practice into a deliberate system that feels{" "}
-                <i className="text-[var(--color-accent)]">effortlessly</i> repeatable.
+                Practice the interview you actually have, at the level you actually{" "}
+                <i className="text-[var(--color-accent)]">need</i>.
               </h1>
               <p className="max-w-xl text-base leading-7 text-white/76 sm:text-lg">
-                BackendGym gives you a cohesive loop for setup, live answering, scoring,
-                and next-step study guidance without changing your current interview flow.
+                Pick a topic and level, answer questions written for you, and get scored against the key points a strong answer must cover, with a model answer and a study plan.
               </p>
             </div>
 
@@ -57,9 +56,9 @@ export function HeroFullScreen() {
 
             <div className="grid gap-3 sm:grid-cols-3">
               {[
-                ["Guided setup", "Topic, experience, mode, and session pressure stay aligned."],
-                ["Readable reports", "Contrast-first surfaces keep scores and advice easy to scan."],
-                ["Full-bleed flow", "Every major screen now behaves like one product, not loose cards."],
+                ["Right level", "Beginner, intermediate or advanced questions, checked before you see them."],
+                ["Honest scoring", "See which key points you hit or missed, not just a number."],
+                ["Fix your gaps", "Retry just your weak concepts, or step up a level when you are ready."],
               ].map(([title, body]) => (
                 <div
                   key={title}
